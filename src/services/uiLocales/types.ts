@@ -216,6 +216,31 @@ export interface UiTranslations {
     defaultTitle: string;
     defaultEpisode: string;
     speechNotSupported: string;
+    autoTranslatingVideo: string;
+    autoTranslatedDone: string;
+    uploadSubtitleBtn: string;
+    subtitleLoadedMsg: string;
+    fileTooLargeAutoNote: string;
+    timelineTitle: string;
+    logoSectionTitle: string;
+    uploadLogoBtn: string;
+    removeLogoBtn: string;
+    showLogoToggle: string;
+    logoPositionLabel: string;
+    posTopRight: string;
+    posTopLeft: string;
+    posBottomRight: string;
+    posBottomLeft: string;
+    logoSizeLabel: string;
+    logoOpacityLabel: string;
+    sizeSmall: string;
+    sizeMedium: string;
+    sizeLarge: string;
+    textOverlayTitle: string;
+    textOverlayPlaceholder: string;
+    clearTextBtn: string;
+    showTextToggle: string;
+    textColorLabel: string;
   };
 
   screenTab: {

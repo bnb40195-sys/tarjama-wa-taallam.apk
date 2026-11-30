@@ -32,7 +32,6 @@ interface HeaderProps {
   onToggleMode: (mode: 'online' | 'offline') => void;
   onToggleForceOffline?: () => void;
   isBrowserOnline: boolean;
-  onOpenPacksModal: () => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
@@ -45,7 +44,6 @@ export const Header: React.FC<HeaderProps> = ({
   forceOffline,
   onToggleMode,
   isBrowserOnline,
-  onOpenPacksModal,
   onOpenHistory,
   onOpenSettings,
   onOpenHelp,
@@ -156,19 +154,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </span>
               )}
             </div>
-
-            {/* Offline Packs Download Manager Button */}
-            <button
-              onClick={onOpenPacksModal}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition"
-              title={t.header.offlinePacksTitle}
-            >
-              <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{t.header.offlinePacksBtn}</span>
-              <span className="w-5 h-5 rounded-full bg-cyan-900/60 text-cyan-300 border border-cyan-700/50 text-[10px] flex items-center justify-center font-bold">
-                {installedCount}
-              </span>
-            </button>
 
             {/* History Button */}
             <button

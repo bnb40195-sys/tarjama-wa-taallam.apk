@@ -85,7 +85,6 @@ export default function App() {
           networkMode={networkMode}
           onToggleMode={handleToggleMode}
           isBrowserOnline={isBrowserOnline}
-          onOpenPacksModal={() => setPacksModalOpen(true)}
           onOpenHistory={() => setHistoryDrawerOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onOpenHelp={() => setHelpModalOpen(true)}

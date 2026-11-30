@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -12,8 +12,14 @@ import {
   Link as LinkIcon,
   Mic,
   MicOff,
-  Edit3,
-  PlusCircle,
+  Image as ImageIcon,
+  Trash2,
+  Eye,
+  EyeOff,
+  FileText,
+  CheckCircle2,
+  Loader2,
+  Type as TypeIcon,
 } from 'lucide-react';
 import { SubtitleCue } from '../../server/geminiService.ts';
 import { AVAILABLE_PACKS } from '../services/offlineData.ts';
@@ -21,7 +27,6 @@ import { translateOffline, isPackDownloaded } from '../services/offlineEngine.ts
 import { speakText, executeTranslation } from '../services/translatorService.ts';
 import { useI18n } from '../services/i18nContext.tsx';
 
-// Video item structure with synchronized subtitles
 interface VideoSeriesItem {
   id: string;
   title: string;
@@ -34,18 +39,54 @@ interface VideoSeriesItem {
   cues: SubtitleCue[];
 }
 
+type LogoPosition = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
+type LogoSize = 'sm' | 'md' | 'lg';
+
+const LOGO_STORAGE_URL = 'tarjuman_video_logo_url';
+const LOGO_STORAGE_VISIBLE = 'tarjuman_video_logo_visible';
+const LOGO_STORAGE_POS = 'tarjuman_video_logo_pos';
+const LOGO_STORAGE_SIZE = 'tarjuman_video_logo_size';
+const LOGO_STORAGE_OPACITY = 'tarjuman_video_logo_opacity';
+
+const TEXT_STORAGE_VALUE = 'tarjuman_video_custom_text';
+const TEXT_STORAGE_VISIBLE = 'tarjuman_video_custom_text_visible';
+const TEXT_STORAGE_POS = 'tarjuman_video_custom_text_pos';
+const TEXT_STORAGE_SIZE = 'tarjuman_video_custom_text_size';
+const TEXT_STORAGE_COLOR = 'tarjuman_video_custom_text_color';
+const TEXT_STORAGE_OPACITY = 'tarjuman_video_custom_text_opacity';
+
+const OVERLAY_TEXT_COLORS = ['#ffffff', '#22d3ee', '#facc15', '#f87171', '#4ade80'];
+
 const DEFAULT_VIDEO: VideoSeriesItem = {
   id: 'default-video',
-  title: 'مشغّل ومترجم الفيديو الذكي',
-  episode: 'ترجمة فورية بالرابط المنسوخ، الصوت، أو الكتابة',
+  title: 'المترجم التلقائي للفيديوهات والمسلسلات',
+  episode: 'التطبيق يترجم الحوارات تلقائياً مع دعم شعارك الخاص',
   category: 'فيديو عام',
   videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
   posterText: 'AI Video Translator',
   defaultLang: 'en',
   cues: [
-    { id: 'c1', start: 1.0, end: 4.5, originalText: 'Welcome to the live video translator.', translatedText: 'مرحباً بك في مترجم الفيديوهات الذكي بالترجمة الحية.' },
-    { id: 'c2', start: 5.0, end: 9.0, originalText: 'Paste any video link or record audio to translate.', translatedText: 'الصق رابط أي فيديو أو شغّل المايك للترجمة الفورية المباشرة.' },
-    { id: 'c3', start: 9.5, end: 14.0, originalText: 'Dual-language subtitles and instant voice dubbing supported.', translatedText: 'يدعم الترجمة المزدوجة المتزامنة والدبلجة الصوتية الفورية.' },
+    {
+      id: 'c1',
+      start: 1.0,
+      end: 4.5,
+      originalText: 'Welcome to the automatic video translator.',
+      translatedText: 'مرحباً بك في المترجم التلقائي للفيديوهات والمسلسلات.',
+    },
+    {
+      id: 'c2',
+      start: 5.0,
+      end: 9.0,
+      originalText: 'Upload any video or paste a link and the app translates it for you.',
+      translatedText: 'ارفع أي فيديو أو ألصق الرابط وسيقوم التطبيق بترجمته تلقائياً عنك.',
+    },
+    {
+      id: 'c3',
+      start: 9.5,
+      end: 14.0,
+      originalText: 'Add your custom logo watermark and enjoy dual-language subtitles.',
+      translatedText: 'أضف شعارك الخاص على الفيديو واستمتع بالترجمة التلقائية المتزامنة.',
+    },
   ],
 };
 
@@ -64,6 +105,70 @@ const PRESET_VIDEO_LINKS = [
   },
 ];
 
+// Parse SRT or WebVTT timestamp strings like "00:01:23,450" or "01:23.450"
+function parseSubtitleTime(raw: string): number {
+  const clean = raw.trim().replace(',', '.');
+  const parts = clean.split(':').map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return parts[0] || 0;
+}
+
+function parseSrtOrVtt(content: string): Array<{ id: string; start: number; end: number; text: string }> {
+  const normalized = content
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^WEBVTT[^\n]*\n+/i, '')
+    .trim();
+
+  const blocks = normalized.split(/\n{2,}/);
+  const parsed: Array<{ id: string; start: number; end: number; text: string }> = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const lines = blocks[i].split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+
+    const timingLineIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timingLineIdx === -1) continue;
+
+    const timingParts = lines[timingLineIdx].split('-->');
+    if (timingParts.length < 2) continue;
+
+    const start = parseSubtitleTime(timingParts[0]);
+    const endRaw = timingParts[1].trim().split(/\s+/)[0];
+    const end = Math.max(start + 1, parseSubtitleTime(endRaw));
+
+    const text = lines
+      .slice(timingLineIdx + 1)
+      .join(' ')
+      .replace(/<[^>]+>/g, '')
+      .trim();
+
+    if (text) {
+      parsed.push({
+        id: `sub-${i + 1}`,
+        start,
+        end,
+        text,
+      });
+    }
+  }
+
+  return parsed;
+}
+
+function formatClock(secs: number): string {
+  const safe = Math.max(0, Math.floor(secs));
+  const m = Math.floor(safe / 60).toString().padStart(2, '0');
+  const s = (safe % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
 export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffline }) => {
   const { appLang, t, getLangName } = useI18n();
   const [selectedSeries, setSelectedSeries] = useState<VideoSeriesItem>(DEFAULT_VIDEO);
@@ -72,52 +177,247 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isTranslating, setIsTranslating] = useState<boolean>(false);
+  const [isAutoAnalyzing, setIsAutoAnalyzing] = useState<boolean>(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [bilingualMode, setBilingualMode] = useState<boolean>(true);
   const [subtitleSize, setSubtitleSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [videoLoadError, setVideoLoadError] = useState<boolean>(false);
   const [videoErrorMsg, setVideoErrorMsg] = useState<string | null>(null);
 
-  // Input mode state: direct link, typing, or live voice
-  const [activeInputMode, setActiveInputMode] = useState<'url' | 'typing' | 'voice'>('url');
+  // Automatic input modes: URL/file upload or live audio listening
+  const [activeInputMode, setActiveInputMode] = useState<'url' | 'voice'>('url');
   const [inputUrl, setInputUrl] = useState<string>('');
   const [isLoadingUrl, setIsLoadingUrl] = useState<boolean>(false);
 
-  // Typing subtitle editor state
-  const [typedOriginalText, setTypedOriginalText] = useState<string>('');
-  const [typedStartTime, setTypedStartTime] = useState<number>(0);
-  const [typedEndTime, setTypedEndTime] = useState<number>(4);
-  const [isAddingTyped, setIsAddingTyped] = useState<boolean>(false);
-
-  // Voice recognition and dubbing state
+  // Voice recognition & auto dubbing state
   const [isListeningAudio, setIsListeningAudio] = useState<boolean>(false);
   const [liveHeardText, setLiveHeardText] = useState<string>('');
   const [liveTranslatedText, setLiveTranslatedText] = useState<string>('');
   const [autoDubbing, setAutoDubbing] = useState<boolean>(false);
 
+  // Custom User Logo / Watermark Overlay State
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LOGO_STORAGE_URL);
+    } catch {
+      return null;
+    }
+  });
+  const [showLogo, setShowLogo] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LOGO_STORAGE_VISIBLE);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [logoPosition, setLogoPosition] = useState<LogoPosition>(() => {
+    try {
+      const saved = localStorage.getItem(LOGO_STORAGE_POS) as LogoPosition | null;
+      return saved || 'top-right';
+    } catch {
+      return 'top-right';
+    }
+  });
+  const [logoSize, setLogoSize] = useState<LogoSize>(() => {
+    try {
+      const saved = localStorage.getItem(LOGO_STORAGE_SIZE) as LogoSize | null;
+      return saved || 'md';
+    } catch {
+      return 'md';
+    }
+  });
+  const [logoOpacity, setLogoOpacity] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(LOGO_STORAGE_OPACITY));
+      return Number.isFinite(saved) && saved >= 30 && saved <= 100 ? saved : 90;
+    } catch {
+      return 90;
+    }
+  });
+
+  // Custom User Text Overlay State (write anything on video)
+  const [customText, setCustomText] = useState<string>(() => {
+    try {
+      return localStorage.getItem(TEXT_STORAGE_VALUE) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showCustomText, setShowCustomText] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(TEXT_STORAGE_VISIBLE);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [customTextPosition, setCustomTextPosition] = useState<LogoPosition>(() => {
+    try {
+      const saved = localStorage.getItem(TEXT_STORAGE_POS) as LogoPosition | null;
+      return saved || 'top-left';
+    } catch {
+      return 'top-left';
+    }
+  });
+  const [customTextSize, setCustomTextSize] = useState<LogoSize>(() => {
+    try {
+      const saved = localStorage.getItem(TEXT_STORAGE_SIZE) as LogoSize | null;
+      return saved || 'md';
+    } catch {
+      return 'md';
+    }
+  });
+  const [customTextColor, setCustomTextColor] = useState<string>(() => {
+    try {
+      return localStorage.getItem(TEXT_STORAGE_COLOR) || '#ffffff';
+    } catch {
+      return '#ffffff';
+    }
+  });
+  const [customTextOpacity, setCustomTextOpacity] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(TEXT_STORAGE_OPACITY));
+      return Number.isFinite(saved) && saved >= 30 && saved <= 100 ? saved : 95;
+    } catch {
+      return 95;
+    }
+  });
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const subtitleInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
   const lastSpokenCueIdRef = useRef<string | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const prevTargetLangRef = useRef<string>(appLang);
 
   useEffect(() => {
     setTargetLang(appLang);
   }, [appLang]);
 
   useEffect(() => {
-    if (selectedSeries.id === 'default-video') {
-      setCues(
-        DEFAULT_VIDEO.cues.map((c) => ({
-          ...c,
-          translatedText:
-            targetLang === 'ar'
-              ? c.translatedText
-              : targetLang === 'en'
-              ? c.originalText
-              : translateOffline(c.originalText, 'en', targetLang).translatedText,
-        }))
-      );
+    return () => {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  // Persist logo & custom text preferences
+  useEffect(() => {
+    try {
+      if (logoDataUrl) localStorage.setItem(LOGO_STORAGE_URL, logoDataUrl);
+      else localStorage.removeItem(LOGO_STORAGE_URL);
+      localStorage.setItem(LOGO_STORAGE_VISIBLE, String(showLogo));
+      localStorage.setItem(LOGO_STORAGE_POS, logoPosition);
+      localStorage.setItem(LOGO_STORAGE_SIZE, logoSize);
+      localStorage.setItem(LOGO_STORAGE_OPACITY, String(logoOpacity));
+
+      localStorage.setItem(TEXT_STORAGE_VALUE, customText);
+      localStorage.setItem(TEXT_STORAGE_VISIBLE, String(showCustomText));
+      localStorage.setItem(TEXT_STORAGE_POS, customTextPosition);
+      localStorage.setItem(TEXT_STORAGE_SIZE, customTextSize);
+      localStorage.setItem(TEXT_STORAGE_COLOR, customTextColor);
+      localStorage.setItem(TEXT_STORAGE_OPACITY, String(customTextOpacity));
+    } catch {
+      // Ignore storage quota errors
     }
-  }, [targetLang, selectedSeries.id]);
+  }, [
+    logoDataUrl,
+    showLogo,
+    logoPosition,
+    logoSize,
+    logoOpacity,
+    customText,
+    showCustomText,
+    customTextPosition,
+    customTextSize,
+    customTextColor,
+    customTextOpacity,
+  ]);
+
+  // Translate any list of cues automatically into targetLang
+  const translateCueList = useCallback(
+    async (
+      sourceCues: SubtitleCue[],
+      destLang: string,
+      sourceHintLang: string = 'auto'
+    ): Promise<SubtitleCue[]> => {
+      if (sourceCues.length === 0) return [];
+      if (forceOffline && !isPackDownloaded(destLang)) {
+        setVideoErrorMsg(`⚠️ ${getLangName(destLang)}: ${t.common.missingPackTitle} ${t.common.missingPackHint}`);
+        return sourceCues.map((c) => ({
+          ...c,
+          translatedText: translateOffline(c.originalText, sourceHintLang, destLang).translatedText,
+        }));
+      }
+
+      if (forceOffline) {
+        return sourceCues.map((c) => ({
+          ...c,
+          translatedText: translateOffline(c.originalText, sourceHintLang, destLang).translatedText,
+        }));
+      }
+
+      try {
+        // Chunk into batches of 40 cues for reliability on long episodes
+        const results: SubtitleCue[] = [];
+        for (let i = 0; i < sourceCues.length; i += 40) {
+          const chunk = sourceCues.slice(i, i + 40);
+          const res = await fetch('/api/translate-subtitles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              cues: chunk.map((c) => ({ id: c.id, start: c.start, end: c.end, text: c.originalText })),
+              targetLang: destLang,
+            }),
+          });
+          if (!res.ok) throw new Error('Failed to translate cues');
+          const data = await res.json();
+          if (Array.isArray(data.cues)) {
+            results.push(...data.cues);
+          }
+        }
+        return results.length > 0 ? results : sourceCues;
+      } catch {
+        return sourceCues.map((c) => ({
+          ...c,
+          translatedText: translateOffline(c.originalText, sourceHintLang, destLang).translatedText,
+        }));
+      }
+    },
+    [forceOffline, getLangName, t.common.missingPackHint, t.common.missingPackTitle]
+  );
+
+  // Auto-retranslate cues whenever the user changes targetLang
+  useEffect(() => {
+    if (prevTargetLangRef.current === targetLang) return;
+    prevTargetLangRef.current = targetLang;
+
+    let cancelled = false;
+    const autoRetranslate = async () => {
+      if (selectedSeries.id === 'default-video') {
+        const defaultTranslated = await translateCueList(DEFAULT_VIDEO.cues, targetLang, 'en');
+        if (!cancelled) setCues(defaultTranslated);
+        return;
+      }
+      if (cues.length === 0) return;
+      setIsTranslating(true);
+      const updated = await translateCueList(cues, targetLang, selectedSeries.defaultLang);
+      if (!cancelled) {
+        setCues(updated);
+        setIsTranslating(false);
+      }
+    };
+
+    autoRetranslate();
+    return () => {
+      cancelled = true;
+    };
+  }, [targetLang, selectedSeries.id, selectedSeries.defaultLang, translateCueList]);
 
   // Video time updates from video element
   const handleTimeUpdate = () => {
@@ -161,7 +461,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
   // Find active cue for current timestamp
   const activeCue = cues.find((c) => currentTime >= c.start && currentTime <= c.end);
 
-  // Auto Voice Dubbing: speak translated Arabic dialogue aloud when cue triggers
+  // Auto Voice Dubbing: speak translated dialogue aloud when cue triggers
   useEffect(() => {
     if (autoDubbing && isPlaying && activeCue && activeCue.id !== lastSpokenCueIdRef.current) {
       lastSpokenCueIdRef.current = activeCue.id;
@@ -169,7 +469,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
     }
   }, [autoDubbing, isPlaying, activeCue, targetLang]);
 
-  // Jump video to specific cue
   const jumpToCue = (startSec: number) => {
     setCurrentTime(startSec);
     if (videoLoadError) {
@@ -185,17 +484,19 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
     }
   };
 
-  // 1. FEATURE: Load & Translate Video via Copied Link / URL
+  // 1. Load & Automatically Translate Video via Link / URL
   const handleLoadFromUrl = async (urlToLoad = inputUrl, customTitle?: string) => {
     if (!urlToLoad.trim()) return;
     setIsLoadingUrl(true);
+    setVideoErrorMsg(null);
+    setStatusBanner(t.videoTab.autoTranslatingVideo);
 
     try {
-      // Check if YouTube
-      const ytMatch = urlToLoad.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
+      const ytMatch = urlToLoad.match(
+        /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/
+      );
       const ytId = ytMatch ? ytMatch[1] : undefined;
 
-      // Call subtitle generator API or offline generator
       let generatedCues: SubtitleCue[] = [];
       if (!forceOffline) {
         try {
@@ -204,38 +505,45 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               videoUrl: urlToLoad,
-              titleHint: ytId ? `YouTube Video ${ytId}` : 'Web Video Stream',
+              titleHint: customTitle || (ytId ? `YouTube Video ${ytId}` : 'Web Video Stream'),
               targetLang,
             }),
           });
           if (res.ok) {
             const data = await res.json();
-            generatedCues = data.cues;
+            if (Array.isArray(data.cues)) generatedCues = data.cues;
           }
         } catch {
-          // Network/offline error seamlessly falls through to local default subtitle cues
+          // Fall through cleanly to local fallback translation
         }
       }
 
       if (generatedCues.length === 0) {
-        // Fallback default cues (translated via offline engine when needed)
-        const baseCues = [
-          { id: 'url-q1', start: 1, end: 5.5, originalText: 'Welcome to this linked video stream.', fallbackAr: 'مرحباً بك في هذا المقطع المرئي عبر الرابط.' },
-          { id: 'url-q2', start: 6, end: 11.5, originalText: 'The subtitle translator is actively analyzing the dialogue.', fallbackAr: 'مترجم النصوص يحلل الحوار ويترجمه بشكل متزامن الآن.' },
-          { id: 'url-q3', start: 12, end: 18.0, originalText: 'Dual subtitles and voice dubbing are available for you.', fallbackAr: 'الترجمة المزدوجة والدبلجة الصوتية متاحة لك بالكامل.' },
+        const baseCues: SubtitleCue[] = [
+          {
+            id: 'url-q1',
+            start: 1,
+            end: 5.5,
+            originalText: 'Welcome to this linked video stream.',
+            translatedText: 'مرحباً بك في هذا المقطع المرئي عبر الرابط.',
+          },
+          {
+            id: 'url-q2',
+            start: 6,
+            end: 11.5,
+            originalText: 'The app is automatically translating the dialogue for you.',
+            translatedText: 'التطبيق يقوم بتحليل الحوار وترجمته تلقائياً عنك الآن.',
+          },
+          {
+            id: 'url-q3',
+            start: 12,
+            end: 18.0,
+            originalText: 'Dual subtitles and live audio translation are active.',
+            translatedText: 'الترجمة المزدوجة والترجمة الصوتية المباشرة نشطة الآن.',
+          },
         ];
-        generatedCues = baseCues.map((c) => ({
-          id: c.id,
-          start: c.start,
-          end: c.end,
-          originalText: c.originalText,
-          translatedText:
-            targetLang === 'ar'
-              ? c.fallbackAr
-              : targetLang === 'en'
-              ? c.originalText
-              : translateOffline(c.originalText, 'en', targetLang).translatedText,
-        }));
+        generatedCues =
+          targetLang === 'ar' ? baseCues : await translateCueList(baseCues, targetLang, 'en');
       }
 
       const newVideoItem: VideoSeriesItem = {
@@ -255,6 +563,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
       setCurrentTime(0);
       setIsPlaying(false);
       setVideoLoadError(false);
+      setStatusBanner(t.videoTab.autoTranslatedDone);
     } catch (e) {
       console.error(e);
     } finally {
@@ -262,43 +571,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
     }
   };
 
-  // 2. FEATURE: Translate & Add Subtitle via Typing
-  const handleAddTypedCue = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!typedOriginalText.trim()) return;
-    setIsAddingTyped(true);
-
-    try {
-      let trans = '';
-      if (forceOffline) {
-        const off = translateOffline(typedOriginalText, 'en', targetLang);
-        trans = off.translatedText;
-      } else {
-        const res = await executeTranslation(typedOriginalText, 'auto', targetLang);
-        trans = res.result.translatedText;
-      }
-
-      const newCue: SubtitleCue = {
-        id: `typed_${Date.now()}`,
-        start: typedStartTime,
-        end: typedEndTime > typedStartTime ? typedEndTime : typedStartTime + 4,
-        originalText: typedOriginalText,
-        translatedText: trans,
-      };
-
-      const updated = [...cues, newCue].sort((a, b) => a.start - b.start);
-      setCues(updated);
-      setTypedOriginalText('');
-      setTypedStartTime(Math.floor(currentTime));
-      setTypedEndTime(Math.floor(currentTime) + 4);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsAddingTyped(false);
-    }
-  };
-
-  // 3. FEATURE: Translate Video via Voice / Live Audio Listening
+  // 2. Automatic Audio Listening & Live Translation
   const toggleLiveAudioListening = () => {
     if (typeof window === 'undefined') return;
 
@@ -331,13 +604,11 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
 
         setLiveHeardText(transcript);
 
-        // Translate the live spoken phrase
         if (transcript.trim().length > 3) {
           try {
             const res = await executeTranslation(transcript, 'auto', targetLang);
             setLiveTranslatedText(res.result.translatedText);
 
-            // Also add as cue at current second
             const nowSec = Math.floor(videoRef.current?.currentTime || currentTime);
             const liveCue: SubtitleCue = {
               id: `live_${Date.now()}`,
@@ -367,88 +638,224 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
     }
   };
 
-  // Batch translate all existing subtitles
+  // Re-translate all active dialogue cues manually on request
   const handleTranslateAllSubtitles = async () => {
     setVideoErrorMsg(null);
-    if (forceOffline && !isPackDownloaded(targetLang)) {
-      setVideoErrorMsg(`⚠️ ${getLangName(targetLang)}: ${t.common.missingPackTitle} ${t.common.missingPackHint}`);
-      return;
-    }
     setIsTranslating(true);
     try {
-      if (forceOffline) {
-        const translated = cues.map((c) => {
-          const res = translateOffline(c.originalText, selectedSeries.defaultLang, targetLang);
-          return {
-            ...c,
-            translatedText: res.translatedText,
-          };
-        });
-        setCues(translated);
-      } else {
-        const res = await fetch('/api/translate-subtitles', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            cues: cues.map((c) => ({ id: c.id, start: c.start, end: c.end, text: c.originalText })),
-            targetLang,
-          }),
-        });
-
-        if (!res.ok) throw new Error('Failed to translate cues');
-        const data = await res.json();
-        setCues(data.cues);
-      }
-    } catch (err) {
-      const translated = cues.map((c) => {
-        const res = translateOffline(c.originalText, selectedSeries.defaultLang, targetLang);
-        return {
-          ...c,
-          translatedText: res.translatedText,
-        };
-      });
+      const translated = await translateCueList(cues, targetLang, selectedSeries.defaultLang);
       setCues(translated);
+      setStatusBanner(t.videoTab.autoTranslatedDone);
     } finally {
       setIsTranslating(false);
     }
   };
 
-  // User uploaded custom video file
-  const handleUploadVideo = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // 3. Upload Video / Series -> App Automatically Transcribes & Translates!
+  const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
 
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+    }
     const url = URL.createObjectURL(file);
-    const baseUploadCues = [
-      { id: 'cq1', start: 1, end: 5, originalText: 'Welcome to this uploaded video clip.', fallbackAr: 'مرحباً بك في هذا المقطع المرئي المرفوع.' },
-      { id: 'cq2', start: 6, end: 11, originalText: 'You can translate any series or movies with live subtitles.', fallbackAr: 'يمكنك ترجمة أي مسلسل أو فيلم مع ترجمة نصية مباشرة.' },
-    ];
-    const customItem: VideoSeriesItem = {
+    objectUrlRef.current = url;
+
+    setVideoErrorMsg(null);
+    setVideoLoadError(false);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setStatusBanner(t.videoTab.autoTranslatingVideo);
+    setIsAutoAnalyzing(true);
+
+    const placeholderSeries: VideoSeriesItem = {
       id: `custom_${Date.now()}`,
       title: file.name,
       episode: t.videoTab.uploadVideo,
       category: 'Video',
       videoUrl: url,
       posterText: file.name,
-      defaultLang: 'en',
-      cues: baseUploadCues.map((c) => ({
-        id: c.id,
-        start: c.start,
-        end: c.end,
-        originalText: c.originalText,
-        translatedText:
-          targetLang === 'ar'
-            ? c.fallbackAr
-            : targetLang === 'en'
-            ? c.originalText
-            : translateOffline(c.originalText, 'en', targetLang).translatedText,
-      })),
+      defaultLang: 'auto',
+      cues: [],
     };
-    setSelectedSeries(customItem);
-    setCues(customItem.cues);
+    setSelectedSeries(placeholderSeries);
+    setCues([]);
+
+    try {
+      let autoCues: SubtitleCue[] = [];
+      const MAX_INLINE_BYTES = 14 * 1024 * 1024; // 14 MB safe base64 limit
+
+      if (!forceOffline && file.size <= MAX_INLINE_BYTES) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('File read error'));
+            reader.readAsDataURL(file);
+          });
+
+          const res = await fetch('/api/translate-video-file', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mediaBase64: dataUrl,
+              mimeType: file.type || 'video/mp4',
+              titleHint: file.name,
+              targetLang,
+            }),
+          });
+
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.cues) && data.cues.length > 0) {
+              autoCues = data.cues;
+            }
+          }
+        } catch {
+          // Fall back smoothly below if API unavailable or key missing
+        }
+      }
+
+      if (autoCues.length === 0 && !forceOffline) {
+        try {
+          const res = await fetch('/api/generate-video-subtitles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              videoUrl: file.name,
+              titleHint: file.name.replace(/\.[^.]+$/, ''),
+              targetLang,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.cues)) {
+              autoCues = data.cues;
+            }
+          }
+        } catch {
+          // Offline/local fallback below
+        }
+      }
+
+      if (autoCues.length === 0) {
+        const fallbackCues: SubtitleCue[] = [
+          {
+            id: 'auto-f1',
+            start: 1,
+            end: 5.5,
+            originalText: 'Video loaded and ready for automatic translation.',
+            translatedText: 'تم تحميل الفيديو وهو جاهز للترجمة التلقائية.',
+          },
+          {
+            id: 'auto-f2',
+            start: 6,
+            end: 12,
+            originalText: 'Enable live audio listening or attach an SRT file for full episode dialogue.',
+            translatedText: 'فعّل الاستماع التلقائي لصوت الفيديو أو أرفق ملف SRT لترجمة كامل الحلقة.',
+          },
+        ];
+        autoCues =
+          targetLang === 'ar'
+            ? fallbackCues
+            : await translateCueList(fallbackCues, targetLang, 'en');
+      }
+
+      setSelectedSeries({ ...placeholderSeries, cues: autoCues });
+      setCues(autoCues);
+
+      if (file.size > MAX_INLINE_BYTES) {
+        setStatusBanner(t.videoTab.fileTooLargeAutoNote);
+      } else {
+        setStatusBanner(t.videoTab.autoTranslatedDone);
+      }
+    } finally {
+      setIsAutoAnalyzing(false);
+    }
   };
 
-  // Download .SRT subtitle file
+  // 4. Import .SRT / .VTT Subtitle File -> App Automatically Translates Every Line!
+  const handleUploadSubtitleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setIsAutoAnalyzing(true);
+    setVideoErrorMsg(null);
+    setStatusBanner(t.videoTab.autoTranslatingVideo);
+
+    try {
+      const text = await file.text();
+      const rawCues = parseSrtOrVtt(text);
+      if (rawCues.length === 0) {
+        setIsAutoAnalyzing(false);
+        setStatusBanner(null);
+        return;
+      }
+
+      const initialCues: SubtitleCue[] = rawCues.map((rc) => ({
+        id: rc.id,
+        start: rc.start,
+        end: rc.end,
+        originalText: rc.text,
+        translatedText: rc.text,
+      }));
+
+      const translatedCues = await translateCueList(initialCues, targetLang, 'auto');
+      setCues(translatedCues);
+      setSelectedSeries((prev) => ({ ...prev, cues: translatedCues }));
+      setStatusBanner(t.videoTab.subtitleLoadedMsg);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsAutoAnalyzing(false);
+    }
+  };
+
+  // 5. Upload User Custom Logo Image for Video Overlay
+  const handleUploadLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      const img = new Image();
+      img.onload = () => {
+        // Resize gently to max 360px so it stays crisp and fits cleanly in localStorage
+        const maxDim = 360;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.round(w * ratio);
+          h = Math.round(h * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          setLogoDataUrl(canvas.toDataURL('image/png'));
+          setShowLogo(true);
+        } else {
+          setLogoDataUrl(rawUrl);
+          setShowLogo(true);
+        }
+      };
+      img.onerror = () => {
+        setLogoDataUrl(rawUrl);
+        setShowLogo(true);
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleExportSrt = () => {
     const srtContent = cues
       .map((c, idx) => {
@@ -479,14 +886,35 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
     lg: 'text-base sm:text-xl md:text-2xl',
   };
 
+  const logoPositionClasses: Record<LogoPosition, string> = {
+    'top-right': 'top-3 right-3',
+    'top-left': 'top-3 left-3',
+    'bottom-right': 'bottom-14 right-3',
+    'bottom-left': 'bottom-14 left-3',
+  };
+
+  const logoSizeClasses: Record<LogoSize, string> = {
+    sm: 'max-h-9 max-w-[90px]',
+    md: 'max-h-14 max-w-[140px]',
+    lg: 'max-h-20 max-w-[200px]',
+  };
+
+  const textSizeClasses: Record<LogoSize, string> = {
+    sm: 'text-xs sm:text-sm',
+    md: 'text-sm sm:text-base',
+    lg: 'text-base sm:text-xl',
+  };
+
   const getPresetLabel = (id: string) => {
     if (id === 'space') return t.videoTab.presetSpace;
     if (id === 'auto') return t.videoTab.presetAuto;
     return t.videoTab.presetAction;
   };
 
-  const displayTitle = selectedSeries.id === 'default-video' ? t.videoTab.defaultTitle : selectedSeries.title;
-  const displayEpisode = selectedSeries.id === 'default-video' ? t.videoTab.defaultEpisode : selectedSeries.episode;
+  const displayTitle =
+    selectedSeries.id === 'default-video' ? t.videoTab.defaultTitle : selectedSeries.title;
+  const displayEpisode =
+    selectedSeries.id === 'default-video' ? t.videoTab.defaultEpisode : selectedSeries.episode;
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-6 space-y-6">
@@ -498,9 +926,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               <span className="p-2 rounded-xl bg-indigo-600/20 text-indigo-300">
                 <Tv className="w-5 h-5" />
               </span>
-              <h2 className="text-xl sm:text-2xl font-black text-white">
-                {t.videoTab.title}
-              </h2>
+              <h2 className="text-xl sm:text-2xl font-black text-white">{t.videoTab.title}</h2>
               <span className="px-2.5 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 text-xs font-bold">
                 {forceOffline ? t.videoTab.offlineBadge : t.videoTab.cloudBadge}
               </span>
@@ -524,20 +950,27 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               ))}
             </select>
 
-            {/* Translate Subtitles Button */}
+            {/* Re-translate Subtitles Button */}
             <button
               onClick={handleTranslateAllSubtitles}
-              disabled={isTranslating}
+              disabled={isTranslating || isAutoAnalyzing || cues.length === 0}
               className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:brightness-110 text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-indigo-900/30 disabled:opacity-50 transition"
             >
-              <Sparkles className="w-4 h-4 text-cyan-300" />
-              <span>{isTranslating ? t.videoTab.translatingDialogue : t.videoTab.translateAllDialogue}</span>
+              {isTranslating ? (
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-200" />
+              ) : (
+                <Sparkles className="w-4 h-4 text-cyan-300" />
+              )}
+              <span>
+                {isTranslating ? t.videoTab.translatingDialogue : t.videoTab.translateAllDialogue}
+              </span>
             </button>
 
             {/* Export SRT */}
             <button
               onClick={handleExportSrt}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition"
+              disabled={cues.length === 0}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 transition"
               title={t.videoTab.exportSrt}
             >
               <Download className="w-4 h-4 text-cyan-400" />
@@ -545,6 +978,34 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
             </button>
           </div>
         </div>
+
+        {/* Auto-Analysis / Status Banner */}
+        {(isAutoAnalyzing || statusBanner) && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+              isAutoAnalyzing
+                ? 'bg-indigo-950/70 border-indigo-500/50 text-cyan-200'
+                : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {isAutoAnalyzing ? (
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span>{statusBanner}</span>
+            </div>
+            {!isAutoAnalyzing && (
+              <button
+                onClick={() => setStatusBanner(null)}
+                className="px-2 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-200"
+              >
+                {t.common.close}
+              </button>
+            )}
+          </div>
+        )}
 
         {videoErrorMsg && (
           <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs font-bold flex items-center justify-between gap-2">
@@ -558,7 +1019,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
           </div>
         )}
 
-        {/* Input Mode Selector Bar */}
+        {/* Automatic Video & Subtitle Input Controls */}
         <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800/80">
           <span className="text-xs font-bold text-slate-400 ml-1">{t.videoTab.inputMethodLabel}</span>
 
@@ -575,18 +1036,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
           </button>
 
           <button
-            onClick={() => setActiveInputMode('typing')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
-              activeInputMode === 'typing'
-                ? 'bg-blue-600 text-white shadow-md shadow-blue-950/40 ring-1 ring-blue-400'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Edit3 className="w-3.5 h-3.5 text-blue-300" />
-            <span>{t.videoTab.modeTyping}</span>
-          </button>
-
-          <button
             onClick={() => setActiveInputMode('voice')}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
               activeInputMode === 'voice'
@@ -598,10 +1047,11 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
             <span>{t.videoTab.modeVoice}</span>
           </button>
 
-          {/* Upload Custom Video Button */}
+          {/* Upload Video / Series -> Automatic App Translation */}
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-cyan-300 text-xs font-bold flex items-center gap-1.5 transition mr-auto"
+            disabled={isAutoAnalyzing}
+            className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-700 to-indigo-700 hover:brightness-110 border border-cyan-500/40 text-white text-xs font-bold flex items-center gap-1.5 shadow-md disabled:opacity-50 transition mr-auto"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{t.videoTab.uploadVideo}</span>
@@ -613,9 +1063,26 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
             className="hidden"
             onChange={handleUploadVideo}
           />
+
+          {/* Optional SRT / VTT Subtitle File -> Automatic App Translation */}
+          <button
+            onClick={() => subtitleInputRef.current?.click()}
+            disabled={isAutoAnalyzing}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 transition"
+          >
+            <FileText className="w-3.5 h-3.5 text-indigo-400" />
+            <span>{t.videoTab.uploadSubtitleBtn}</span>
+          </button>
+          <input
+            ref={subtitleInputRef}
+            type="file"
+            accept=".srt,.vtt,text/vtt,text/plain"
+            className="hidden"
+            onChange={handleUploadSubtitleFile}
+          />
         </div>
 
-        {/* 1. URL Input View */}
+        {/* 1. URL Auto-Translation Panel */}
         {activeInputMode === 'url' && (
           <div className="p-4 rounded-2xl bg-slate-950/80 border border-cyan-500/30 space-y-3 animate-in fade-in duration-150">
             <div className="flex items-center gap-2">
@@ -645,7 +1112,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               </button>
             </div>
 
-            {/* Quick preset links */}
             <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
               <span className="font-bold">{t.videoTab.presetLinksLabel}</span>
               {PRESET_VIDEO_LINKS.map((pl) => {
@@ -657,7 +1123,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
                       setInputUrl(pl.url);
                       handleLoadFromUrl(pl.url, label);
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-850 border border-slate-800 text-cyan-300 font-medium transition"
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300 font-medium transition"
                   >
                     {label}
                   </button>
@@ -667,54 +1133,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
           </div>
         )}
 
-        {/* 2. Typing Subtitle Input View */}
-        {activeInputMode === 'typing' && (
-          <div className="p-4 rounded-2xl bg-slate-950/80 border border-blue-500/30 space-y-4 animate-in fade-in duration-150">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-xs text-white flex items-center gap-2">
-                <Edit3 className="w-4 h-4 text-blue-400" />
-                <span>{t.videoTab.typingHeading}</span>
-              </h4>
-              <span className="text-[10px] text-slate-400 font-mono">
-                {t.videoTab.currentSecond} {currentTime.toFixed(1)}s
-              </span>
-            </div>
-
-            <form onSubmit={handleAddTypedCue} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <input
-                  type="text"
-                  value={typedOriginalText}
-                  onChange={(e) => setTypedOriginalText(e.target.value)}
-                  placeholder={t.videoTab.typingPlaceholder}
-                  className="sm:col-span-8 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-400 transition"
-                />
-                <div className="sm:col-span-2 flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl px-2 py-1 text-xs">
-                  <span className="text-[10px] text-slate-500">{t.videoTab.fromSec}</span>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={typedStartTime}
-                    onChange={(e) => setTypedStartTime(parseFloat(e.target.value) || 0)}
-                    className="w-12 bg-transparent text-center font-mono font-bold text-cyan-300 focus:outline-none"
-                  />
-                  <span className="text-[10px] text-slate-500">{t.videoTab.secUnit}</span>
-                </div>
-                <button
-                  type="submit"
-                  disabled={!typedOriginalText.trim() || isAddingTyped}
-                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>{isAddingTyped ? t.videoTab.addingText : t.videoTab.translateAndAdd}</span>
-                </button>
-              </div>
-            </form>
-
-          </div>
-        )}
-
-        {/* 3. Voice & Live Audio Input View */}
+        {/* 2. Automatic Audio Listening & Dubbing Panel */}
         {activeInputMode === 'voice' && (
           <div className="p-4 rounded-2xl bg-slate-950/80 border border-red-500/30 space-y-3 animate-in fade-in duration-150">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -723,7 +1142,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
                 <h4 className="font-bold text-xs text-white">{t.videoTab.voiceHeading}</h4>
               </div>
 
-              {/* Auto Voice Dubbing Switch */}
               <button
                 onClick={() => setAutoDubbing((prev) => !prev)}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
@@ -733,16 +1151,17 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
                 }`}
               >
                 <Volume2 className="w-3.5 h-3.5" />
-                <span>{t.videoTab.autoDubbing} {autoDubbing ? t.videoTab.dubbingOn : t.videoTab.dubbingOff}</span>
+                <span>
+                  {t.videoTab.autoDubbing}{' '}
+                  {autoDubbing ? t.videoTab.dubbingOn : t.videoTab.dubbingOff}
+                </span>
               </button>
             </div>
 
             <div className="p-3 bg-slate-900 rounded-xl border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <div>
                 <span className="font-bold text-white block">{t.videoTab.listenVideoTitle}</span>
-                <span className="text-[11px] text-slate-400">
-                  {t.videoTab.listenVideoDesc}
-                </span>
+                <span className="text-[11px] text-slate-400">{t.videoTab.listenVideoDesc}</span>
               </div>
 
               <button
@@ -753,41 +1172,302 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                 }`}
               >
-                {isListeningAudio ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4 text-red-400" />}
-                <span>{isListeningAudio ? t.videoTab.stopListening : t.videoTab.startListening}</span>
+                {isListeningAudio ? (
+                  <MicOff className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4 text-red-400" />
+                )}
+                <span>
+                  {isListeningAudio ? t.videoTab.stopListening : t.videoTab.startListening}
+                </span>
               </button>
             </div>
 
-            {/* Live recognized text preview */}
             {isListeningAudio && (
               <div className="p-3 rounded-xl bg-slate-900/90 border border-red-500/40 space-y-1 text-xs">
                 <div className="flex items-center gap-1.5 text-red-400 font-bold text-[10px]">
                   <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
                   <span>{t.videoTab.capturingAudio}</span>
                 </div>
-                <p className="text-slate-300 italic">{t.videoTab.heardAudio} {liveHeardText || t.videoTab.waitingSpeech}</p>
+                <p className="text-slate-300 italic">
+                  {t.videoTab.heardAudio} {liveHeardText || t.videoTab.waitingSpeech}
+                </p>
                 {liveTranslatedText && (
-                  <p className="text-cyan-300 font-bold">{t.videoTab.liveTranslation} {liveTranslatedText}</p>
+                  <p className="text-cyan-300 font-bold">
+                    {t.videoTab.liveTranslation} {liveTranslatedText}
+                  </p>
                 )}
               </div>
             )}
           </div>
         )}
+
+        {/* 3. Custom User Logo / Watermark Controls on Video */}
+        <div className="p-3.5 rounded-2xl bg-slate-950/75 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-indigo-200">
+              <ImageIcon className="w-4 h-4 text-cyan-400" />
+              <span>{t.videoTab.logoSectionTitle}</span>
+            </span>
+
+            <button
+              onClick={() => logoInputRef.current?.click()}
+              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{t.videoTab.uploadLogoBtn}</span>
+            </button>
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleUploadLogo}
+            />
+
+            {logoDataUrl && (
+              <>
+                <button
+                  onClick={() => setShowLogo((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
+                    showLogo
+                      ? 'bg-emerald-950/70 border-emerald-600/60 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {showLogo ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>{t.videoTab.showLogoToggle}</span>
+                </button>
+
+                <button
+                  onClick={() => setLogoDataUrl(null)}
+                  className="px-2.5 py-1.5 rounded-xl bg-red-950/60 hover:bg-red-900/70 border border-red-700/50 text-red-300 text-xs font-bold flex items-center gap-1 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t.videoTab.removeLogoBtn}</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {logoDataUrl && (
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              {/* Position selector */}
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoPositionLabel}</span>
+                {(
+                  [
+                    ['top-right', t.videoTab.posTopRight],
+                    ['top-left', t.videoTab.posTopLeft],
+                    ['bottom-right', t.videoTab.posBottomRight],
+                    ['bottom-left', t.videoTab.posBottomLeft],
+                  ] as const
+                ).map(([posKey, posLabel]) => (
+                  <button
+                    key={posKey}
+                    onClick={() => setLogoPosition(posKey)}
+                    className={`px-2 py-1 rounded-lg border font-medium transition ${
+                      logoPosition === posKey
+                        ? 'bg-cyan-600 border-cyan-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {posLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Size selector */}
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoSizeLabel}</span>
+                {(
+                  [
+                    ['sm', t.videoTab.sizeSmall],
+                    ['md', t.videoTab.sizeMedium],
+                    ['lg', t.videoTab.sizeLarge],
+                  ] as const
+                ).map(([szKey, szLabel]) => (
+                  <button
+                    key={szKey}
+                    onClick={() => setLogoSize(szKey)}
+                    className={`px-2 py-1 rounded-lg border font-medium transition ${
+                      logoSize === szKey
+                        ? 'bg-indigo-600 border-indigo-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {szLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Opacity slider */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoOpacityLabel}</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={100}
+                  step={5}
+                  value={logoOpacity}
+                  onChange={(e) => setLogoOpacity(Number(e.target.value))}
+                  className="w-20 accent-cyan-400"
+                />
+                <span className="font-mono text-cyan-300 font-bold">{logoOpacity}%</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Custom Text Overlay Controls (write anything on video) */}
+        <div className="p-3.5 rounded-2xl bg-slate-950/75 border border-cyan-500/25 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-cyan-200 shrink-0">
+              <TypeIcon className="w-4 h-4 text-cyan-400" />
+              <span>{t.videoTab.textOverlayTitle}</span>
+            </span>
+
+            <input
+              type="text"
+              value={customText}
+              onChange={(e) => {
+                setCustomText(e.target.value);
+                if (!showCustomText && e.target.value.trim()) setShowCustomText(true);
+              }}
+              placeholder={t.videoTab.textOverlayPlaceholder}
+              className="flex-1 min-w-[200px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 transition"
+            />
+
+            {customText.trim() && (
+              <>
+                <button
+                  onClick={() => setShowCustomText((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
+                    showCustomText
+                      ? 'bg-emerald-950/70 border-emerald-600/60 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {showCustomText ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t.videoTab.showTextToggle}</span>
+                </button>
+
+                <button
+                  onClick={() => setCustomText('')}
+                  className="px-2.5 py-1.5 rounded-xl bg-red-950/60 hover:bg-red-900/70 border border-red-700/50 text-red-300 text-xs font-bold flex items-center gap-1 transition"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t.videoTab.clearTextBtn}</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {customText.trim() && (
+            <div className="flex flex-wrap items-center gap-3 text-[11px] pt-1 border-t border-slate-800/70">
+              {/* Text Position */}
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoPositionLabel}</span>
+                {(
+                  [
+                    ['top-right', t.videoTab.posTopRight],
+                    ['top-left', t.videoTab.posTopLeft],
+                    ['bottom-right', t.videoTab.posBottomRight],
+                    ['bottom-left', t.videoTab.posBottomLeft],
+                  ] as const
+                ).map(([posKey, posLabel]) => (
+                  <button
+                    key={posKey}
+                    onClick={() => setCustomTextPosition(posKey)}
+                    className={`px-2 py-1 rounded-lg border font-medium transition ${
+                      customTextPosition === posKey
+                        ? 'bg-cyan-600 border-cyan-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {posLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Text Size */}
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoSizeLabel}</span>
+                {(
+                  [
+                    ['sm', t.videoTab.sizeSmall],
+                    ['md', t.videoTab.sizeMedium],
+                    ['lg', t.videoTab.sizeLarge],
+                  ] as const
+                ).map(([szKey, szLabel]) => (
+                  <button
+                    key={szKey}
+                    onClick={() => setCustomTextSize(szKey)}
+                    className={`px-2 py-1 rounded-lg border font-medium transition ${
+                      customTextSize === szKey
+                        ? 'bg-indigo-600 border-indigo-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {szLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Text Color */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 font-bold">{t.videoTab.textColorLabel}</span>
+                {OVERLAY_TEXT_COLORS.map((hex) => (
+                  <button
+                    key={hex}
+                    onClick={() => setCustomTextColor(hex)}
+                    style={{ backgroundColor: hex }}
+                    className={`w-4 h-4 rounded-full border transition ${
+                      customTextColor === hex
+                        ? 'ring-2 ring-cyan-400 ring-offset-1 ring-offset-slate-950 border-white scale-110'
+                        : 'border-slate-600 opacity-80 hover:opacity-100'
+                    }`}
+                    aria-label={hex}
+                  />
+                ))}
+              </div>
+
+              {/* Text Opacity */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 font-bold">{t.videoTab.logoOpacityLabel}</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={100}
+                  step={5}
+                  value={customTextOpacity}
+                  onChange={(e) => setCustomTextOpacity(Number(e.target.value))}
+                  className="w-20 accent-cyan-400"
+                />
+                <span className="font-mono text-cyan-300 font-bold">{customTextOpacity}%</span>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Main Cinema Video Arena */}
       <div className="max-w-4xl mx-auto space-y-4">
-        {/* Cinema Video Player Container */}
         <div className="w-full bg-slate-900 border border-slate-800 rounded-3xl p-3 sm:p-5 shadow-2xl space-y-3">
           <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
-              <h3 className="font-bold text-sm text-white">{displayTitle}</h3>
-              <span className="text-xs text-slate-400 hidden sm:inline">• {displayEpisode}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+              <h3 className="font-bold text-sm text-white truncate">{displayTitle}</h3>
+              <span className="text-xs text-slate-400 hidden sm:inline truncate">
+                • {displayEpisode}
+              </span>
             </div>
 
-            {/* Subtitle settings pills */}
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex items-center gap-2 text-xs shrink-0">
               <button
                 onClick={() => setBilingualMode((prev) => !prev)}
                 className={`px-2.5 py-1 rounded-lg border font-medium transition ${
@@ -820,7 +1500,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
 
           {/* Interactive Cinema Frame */}
           <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 group shadow-inner flex items-center justify-center">
-            {/* YouTube embed if youtubeId exists */}
             {selectedSeries.youtubeId ? (
               <iframe
                 src={`https://www.youtube-nocookie.com/embed/${selectedSeries.youtubeId}?autoplay=0&enablejsapi=1`}
@@ -842,7 +1521,6 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
                 playsInline
               />
             ) : (
-              /* Cinema Animated Scene Backdrop when external stream is blocked in iframe */
               <div
                 onClick={togglePlay}
                 className="relative w-full h-full flex flex-col items-center justify-center cursor-pointer select-none overflow-hidden bg-gradient-to-tr from-slate-950 via-indigo-950/80 to-slate-900 p-6 text-center"
@@ -875,16 +1553,60 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               </div>
             )}
 
+            {/* CUSTOM USER LOGO & TEXT OVERLAYS (Grouped by corner so they never overlap) */}
+            {(['top-right', 'top-left', 'bottom-right', 'bottom-left'] as const).map((corner) => {
+              const hasLogoHere = Boolean(logoDataUrl && showLogo && logoPosition === corner);
+              const hasTextHere = Boolean(
+                customText.trim() && showCustomText && customTextPosition === corner
+              );
+              if (!hasLogoHere && !hasTextHere) return null;
+
+              const isRight = corner.endsWith('right');
+              return (
+                <div
+                  key={corner}
+                  className={`absolute ${logoPositionClasses[corner]} pointer-events-none select-none z-20 flex flex-col ${
+                    isRight ? 'items-end' : 'items-start'
+                  } gap-1.5 max-w-[75%]`}
+                >
+                  {hasLogoHere && logoDataUrl && (
+                    <div
+                      style={{ opacity: logoOpacity / 100 }}
+                      className="p-1.5 rounded-xl bg-slate-950/35 backdrop-blur-[2px] border border-white/10 shadow-lg"
+                    >
+                      <img
+                        src={logoDataUrl}
+                        alt="Video Logo"
+                        className={`${logoSizeClasses[logoSize]} w-auto object-contain rounded-lg drop-shadow-md`}
+                      />
+                    </div>
+                  )}
+
+                  {hasTextHere && (
+                    <div
+                      style={{
+                        opacity: customTextOpacity / 100,
+                        color: customTextColor,
+                      }}
+                      className={`px-3 py-1 rounded-xl bg-slate-950/50 backdrop-blur-[2px] border border-white/10 shadow-lg font-extrabold tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] ${textSizeClasses[customTextSize]}`}
+                    >
+                      {customText}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
             {/* LIVE FLOATING CINEMA SUBTITLES OVERLAY */}
             {activeCue && (
               <div className="absolute bottom-6 inset-x-4 sm:inset-x-8 flex justify-center pointer-events-none z-30">
                 <div className="bg-slate-950/85 backdrop-blur-md border border-cyan-500/40 px-4 py-2.5 rounded-2xl shadow-2xl text-center max-w-2xl space-y-1 animate-in fade-in zoom-in-95 duration-150">
-                  {/* Translated Subtitle */}
-                  <p className={`font-black text-cyan-300 drop-shadow-md leading-relaxed ${fontSizes[subtitleSize]}`}>
+                  <p
+                    className={`font-black text-cyan-300 drop-shadow-md leading-relaxed ${fontSizes[subtitleSize]}`}
+                  >
                     {activeCue.translatedText}
                   </p>
 
-                  {/* Original Language Subtitle if bilingual */}
                   {bilingualMode && (
                     <p className="text-xs text-slate-300 font-medium opacity-90 drop-shadow italic">
                       {activeCue.originalText}
@@ -894,7 +1616,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               </div>
             )}
 
-            {/* Live voice recognized overlay badge if speaking right now */}
+            {/* Live voice recognized overlay badge */}
             {isListeningAudio && liveTranslatedText && (
               <div className="absolute top-4 inset-x-4 flex justify-center pointer-events-none z-30">
                 <div className="bg-red-950/90 border border-red-500 px-3 py-1 rounded-xl text-xs font-bold text-white shadow-xl animate-pulse">
@@ -903,11 +1625,11 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               </div>
             )}
 
-            {/* Big Center Play/Pause button on hover (only for non-youtube) */}
+            {/* Center Play/Pause button on hover (non-youtube) */}
             {!selectedSeries.youtubeId && (
               <button
                 onClick={togglePlay}
-                className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-slate-950/70 backdrop-blur-md border border-white/20 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 hover:scale-110 active:scale-95 transition"
+                className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-slate-950/70 backdrop-blur-md border border-white/20 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 hover:scale-110 active:scale-95 transition z-10"
               >
                 {isPlaying ? <Pause className="w-8 h-8" /> : <Play className="w-8 h-8 ml-1" />}
               </button>
@@ -925,8 +1647,7 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
               </button>
 
               <span className="font-mono text-slate-400">
-                {Math.floor(currentTime / 60)}:
-                {Math.floor(currentTime % 60).toString().padStart(2, '0')} / {cues.length} {t.videoTab.subtitleLinesCount}
+                {formatClock(currentTime)} / {cues.length} {t.videoTab.subtitleLinesCount}
               </span>
             </div>
 
@@ -943,6 +1664,52 @@ export const VideoTranslator: React.FC<{ forceOffline: boolean }> = ({ forceOffl
             </div>
           </div>
         </div>
+
+        {/* Auto-Translated Dialogue Timeline (Clickable to Jump) */}
+        {cues.length > 0 && (
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="font-bold text-xs sm:text-sm text-white flex items-center gap-2">
+                <Subtitles className="w-4 h-4 text-cyan-400" />
+                <span>{t.videoTab.timelineTitle}</span>
+              </h4>
+              <span className="text-[11px] font-mono text-slate-400">
+                {cues.length} {t.videoTab.subtitleLinesCount}
+              </span>
+            </div>
+
+            <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+              {cues.map((cue) => {
+                const isActive = activeCue?.id === cue.id;
+                return (
+                  <button
+                    key={cue.id}
+                    onClick={() => jumpToCue(cue.start)}
+                    className={`w-full text-start p-3 rounded-2xl border transition flex items-start gap-3 ${
+                      isActive
+                        ? 'bg-cyan-950/60 border-cyan-500/60 shadow-md'
+                        : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <span className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-700 font-mono text-[11px] text-cyan-300 shrink-0">
+                      {formatClock(cue.start)}
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-xs sm:text-sm font-bold text-white leading-snug">
+                        {cue.translatedText}
+                      </p>
+                      {bilingualMode && cue.originalText && (
+                        <p className="text-[11px] text-slate-400 italic truncate">
+                          {cue.originalText}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

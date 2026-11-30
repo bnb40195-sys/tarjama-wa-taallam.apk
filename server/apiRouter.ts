@@ -7,6 +7,7 @@ import {
   translateImageWithGemini,
   translateSubtitlesWithGemini,
   generateSubtitlesForVideoUrl,
+  transcribeAndTranslateVideoWithGemini,
   translateBatchWithGemini,
 } from './geminiService.ts';
 import { translateOffline } from '../src/services/offlineEngine.ts';
@@ -16,8 +17,8 @@ const __dirname = path.dirname(__filename);
 
 export const apiRouter = express.Router();
 
-// Middleware to parse json with larger limit for base64 camera images
-apiRouter.use(express.json({ limit: '15mb' }));
+// Middleware to parse json with larger limit for base64 camera images and uploaded video clips
+apiRouter.use(express.json({ limit: '25mb' }));
 
 // Health / Status endpoint
 apiRouter.get('/status', (req, res) => {
@@ -194,6 +195,30 @@ apiRouter.post('/generate-video-subtitles', async (req, res) => {
     console.error('Video URL subtitle generation error:', err);
     return res.status(500).json({
       error: 'تعذر استخراج أو ترجمة سطور الرابط',
+      message: err?.message,
+    });
+  }
+});
+
+// Automatically transcribe and translate uploaded video/audio file
+apiRouter.post('/translate-video-file', async (req, res) => {
+  try {
+    const { mediaBase64, mimeType = 'video/mp4', titleHint = '', targetLang = 'ar' } = req.body;
+    if (!mediaBase64 || typeof mediaBase64 !== 'string') {
+      return res.status(400).json({ error: 'بيانات ملف الفيديو أو الصوت مطلوبة' });
+    }
+
+    const cues = await transcribeAndTranslateVideoWithGemini(
+      mediaBase64,
+      mimeType,
+      titleHint,
+      targetLang
+    );
+    return res.json({ cues, targetLang });
+  } catch (err: any) {
+    console.error('Video file auto-translation error:', err);
+    return res.status(500).json({
+      error: 'تعذر التحليل التلقائي لصوت الفيديو',
       message: err?.message,
     });
   }
