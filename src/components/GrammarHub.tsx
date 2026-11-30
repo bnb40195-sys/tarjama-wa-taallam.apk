@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   GraduationCap,
@@ -11,6 +11,8 @@ import {
   Languages,
   Award,
   Zap,
+  Search,
+  X,
 } from 'lucide-react';
 import {
   GRAMMAR_COURSES,
@@ -21,21 +23,90 @@ import {
 import { speakText } from '../services/translatorService.ts';
 import { useI18n } from '../services/i18nContext.tsx';
 
+type GrammarCategory = 'all' | 'tenses' | 'structure' | 'verbs' | 'quiz';
+
+const matchesLessonCategory = (lesson: GrammarLesson, cat: GrammarCategory): boolean => {
+  if (cat === 'all' || cat === 'quiz') return true;
+  if (cat === 'verbs') return lesson.category === 'verbs' || lesson.category === 'conversation';
+  return lesson.category === cat;
+};
+
+const lessonMatchesQuery = (lesson: GrammarLesson, q: string): boolean => {
+  if (!q) return true;
+  if (
+    lesson.title.toLowerCase().includes(q) ||
+    lesson.titleEn.toLowerCase().includes(q) ||
+    lesson.summary.toLowerCase().includes(q) ||
+    (lesson.formula && lesson.formula.toLowerCase().includes(q)) ||
+    lesson.explanation.toLowerCase().includes(q)
+  ) {
+    return true;
+  }
+  if (
+    lesson.examples.some(
+      (ex) =>
+        ex.target.toLowerCase().includes(q) ||
+        ex.translation.toLowerCase().includes(q) ||
+        (ex.note && ex.note.toLowerCase().includes(q))
+    )
+  ) {
+    return true;
+  }
+  return lesson.keyTips.some((tip) => tip.toLowerCase().includes(q));
+};
+
+const quizMatchesQuery = (quiz: QuizQuestion, q: string): boolean => {
+  if (!q) return true;
+  return (
+    quiz.question.toLowerCase().includes(q) ||
+    quiz.questionAr.toLowerCase().includes(q) ||
+    quiz.questionTarget.toLowerCase().includes(q) ||
+    quiz.explanation.toLowerCase().includes(q) ||
+    quiz.options.some((opt) => opt.toLowerCase().includes(q))
+  );
+};
+
 export const GrammarHub: React.FC = () => {
   const { appLang, t, getLangName } = useI18n();
   const g = t.grammarTab;
 
   const [selectedCourse, setSelectedCourse] = useState<LanguageGrammarCourse>(GRAMMAR_COURSES[0]);
-  const [activeCategory, setActiveCategory] = useState<'all' | 'tenses' | 'structure' | 'quiz'>('all');
+  const [activeCategory, setActiveCategory] = useState<GrammarCategory>('all');
   const [selectedLesson, setSelectedLesson] = useState<GrammarLesson>(selectedCourse.lessons[0]);
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Quiz state
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   const handleSelectCourse = (course: LanguageGrammarCourse) => {
     setSelectedCourse(course);
-    setSelectedLesson(course.lessons[0]);
+    const matching = course.lessons.filter(
+      (l) => matchesLessonCategory(l, activeCategory) && lessonMatchesQuery(l, normalizedQuery)
+    );
+    setSelectedLesson(matching[0] || course.lessons[0]);
+    setUserAnswers({});
+    setQuizSubmitted(false);
+  };
+
+  const handleSelectCategory = (cat: GrammarCategory) => {
+    setActiveCategory(cat);
+    if (cat !== 'quiz') {
+      const matching = selectedCourse.lessons.filter(
+        (l) => matchesLessonCategory(l, cat) && lessonMatchesQuery(l, normalizedQuery)
+      );
+      if (matching.length > 0 && !matching.some((l) => l.id === selectedLesson?.id)) {
+        setSelectedLesson(matching[0]);
+      }
+    }
+  };
+
+  const handleJumpToOtherLesson = (course: LanguageGrammarCourse, lesson: GrammarLesson) => {
+    setSelectedCourse(course);
+    setActiveCategory('all');
+    setSelectedLesson(lesson);
     setUserAnswers({});
     setQuizSubmitted(false);
   };
@@ -55,10 +126,36 @@ export const GrammarHub: React.FC = () => {
     return score;
   };
 
-  const filteredLessons = selectedCourse.lessons.filter((l) => {
-    if (activeCategory === 'all') return true;
-    return l.category === activeCategory;
-  });
+  const filteredLessons = useMemo(
+    () =>
+      selectedCourse.lessons.filter(
+        (l) => matchesLessonCategory(l, activeCategory) && lessonMatchesQuery(l, normalizedQuery)
+      ),
+    [selectedCourse, activeCategory, normalizedQuery]
+  );
+
+  const filteredQuizzes = useMemo(
+    () => selectedCourse.quizzes.filter((q) => quizMatchesQuery(q, normalizedQuery)),
+    [selectedCourse, normalizedQuery]
+  );
+
+  const otherLanguageMatches = useMemo(() => {
+    if (normalizedQuery.length < 2) return [];
+    const results: Array<{ course: LanguageGrammarCourse; lesson: GrammarLesson }> = [];
+    for (const course of GRAMMAR_COURSES) {
+      if (course.langCode === selectedCourse.langCode) continue;
+      for (const lesson of course.lessons) {
+        if (lessonMatchesQuery(lesson, normalizedQuery)) {
+          results.push({ course, lesson });
+          if (results.length >= 12) return results;
+        }
+      }
+    }
+    return results;
+  }, [normalizedQuery, selectedCourse.langCode]);
+
+  const activeDisplayedLesson =
+    filteredLessons.find((l) => l.id === selectedLesson?.id) || filteredLessons[0] || null;
 
   const selectedCourseName = getLangName(selectedCourse.langCode, selectedCourse.langNameAr);
 
@@ -103,53 +200,115 @@ export const GrammarHub: React.FC = () => {
           </div>
         </div>
 
-        {/* Categories Bar */}
-        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800/80">
-          <span className="text-xs font-bold text-slate-400 me-1">{g.sectionsLabel}</span>
-          <button
-            onClick={() => setActiveCategory('all')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-              activeCategory === 'all'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            {g.catAll}
-          </button>
-          <button
-            onClick={() => setActiveCategory('tenses')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-              activeCategory === 'tenses'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            {g.catTenses}
-          </button>
-          <button
-            onClick={() => setActiveCategory('structure')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-              activeCategory === 'structure'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            {g.catStructure}
-          </button>
-          <button
-            onClick={() => setActiveCategory('quiz')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
-              activeCategory === 'quiz'
-                ? 'bg-amber-600 text-white shadow-md shadow-amber-950/40'
-                : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>
-              {g.catQuiz} ({selectedCourse.quizzes.length})
-            </span>
-          </button>
+        {/* Categories + Search Bar */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-slate-400 me-1">{g.sectionsLabel}</span>
+            <button
+              onClick={() => handleSelectCategory('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                activeCategory === 'all'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              {g.catAll}
+            </button>
+            <button
+              onClick={() => handleSelectCategory('tenses')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                activeCategory === 'tenses'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              {g.catTenses}
+            </button>
+            <button
+              onClick={() => handleSelectCategory('structure')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                activeCategory === 'structure'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              {g.catStructure}
+            </button>
+            <button
+              onClick={() => handleSelectCategory('verbs')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                activeCategory === 'verbs'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              {g.catVerbs}
+            </button>
+            <button
+              onClick={() => handleSelectCategory('quiz')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
+                activeCategory === 'quiz'
+                  ? 'bg-amber-600 text-white shadow-md shadow-amber-950/40'
+                  : 'bg-slate-800 text-amber-300 hover:bg-slate-700'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span>
+                {g.catQuiz} ({selectedCourse.quizzes.length})
+              </span>
+            </button>
+          </div>
+
+          {/* Search Input */}
+          <div className="relative w-full md:w-72 shrink-0">
+            <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={g.searchPlaceholder}
+              className="w-full bg-slate-950/90 border border-slate-700/80 focus:border-emerald-400 rounded-xl ps-9 pe-8 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none transition"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute top-1/2 -translate-y-1/2 end-2.5 text-slate-400 hover:text-white transition"
+                title={t.common.clear}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Cross-Language Search Matches */}
+        {otherLanguageMatches.length > 0 && (
+          <div className="pt-3 border-t border-slate-800/70 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-300">
+              <Languages className="w-3.5 h-3.5" />
+              <span>
+                {g.otherLangResults} ({otherLanguageMatches.length})
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {otherLanguageMatches.map(({ course, lesson }) => (
+                <button
+                  key={`${course.langCode}-${lesson.id}`}
+                  type="button"
+                  onClick={() => handleJumpToOtherLesson(course, lesson)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 border border-cyan-500/30 hover:border-cyan-400 text-[11px] font-bold text-slate-200 flex items-center gap-1.5 transition"
+                >
+                  <span>{course.flag}</span>
+                  <span className="text-cyan-300">
+                    {getLangName(course.langCode, course.langNameAr)}:
+                  </span>
+                  <span>{appLang === 'ar' ? lesson.title : lesson.titleEn}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Content Area */}
@@ -157,70 +316,90 @@ export const GrammarHub: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Lessons Navigation Sidebar */}
           <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl space-y-2">
-            <h4 className="font-bold text-xs text-slate-400 pb-2 border-b border-slate-800 flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-emerald-400" />
-              <span>
-                {g.lessonsListTitle} ({selectedCourseName})
+            <h4 className="font-bold text-xs text-slate-400 pb-2 border-b border-slate-800 flex items-center justify-between gap-1.5">
+              <span className="flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {g.lessonsListTitle} ({selectedCourseName})
+                </span>
               </span>
+              <span className="text-[11px] text-emerald-400 font-mono">{filteredLessons.length}</span>
             </h4>
 
-            <div className="space-y-2 max-h-[500px] overflow-y-auto pe-1">
-              {filteredLessons.map((lesson) => {
-                const isSelected = selectedLesson?.id === lesson.id;
-                const displayTitle = appLang === 'ar' ? lesson.title : lesson.titleEn;
-                return (
+            {filteredLessons.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800 text-center space-y-2">
+                <p className="text-xs text-slate-400 leading-relaxed">{g.noSearchResults}</p>
+                {searchQuery && (
                   <button
-                    key={lesson.id}
-                    onClick={() => setSelectedLesson(lesson)}
-                    className={`w-full text-start p-3 rounded-2xl border transition text-xs space-y-1 block ${
-                      isSelected
-                        ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200 ring-1 ring-emerald-400 shadow-md'
-                        : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-800 hover:border-slate-700'
-                    }`}
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-cyan-300 transition"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white text-xs">{displayTitle}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
-                        {lesson.level}
-                      </span>
-                    </div>
-                    {appLang === 'ar' ? (
-                      <p className="text-[11px] text-slate-400 line-clamp-1">{lesson.summary}</p>
-                    ) : (
-                      <p className="text-[11px] text-slate-400 line-clamp-1">{lesson.formula || lesson.titleEn}</p>
-                    )}
+                    {t.common.clear}
                   </button>
-                );
-              })}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[500px] overflow-y-auto pe-1">
+                {filteredLessons.map((lesson) => {
+                  const isSelected = activeDisplayedLesson?.id === lesson.id;
+                  const displayTitle = appLang === 'ar' ? lesson.title : lesson.titleEn;
+                  return (
+                    <button
+                      key={lesson.id}
+                      onClick={() => setSelectedLesson(lesson)}
+                      className={`w-full text-start p-3 rounded-2xl border transition text-xs space-y-1 block ${
+                        isSelected
+                          ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200 ring-1 ring-emerald-400 shadow-md'
+                          : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-white text-xs">{displayTitle}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                          {lesson.level}
+                        </span>
+                      </div>
+                      {appLang === 'ar' ? (
+                        <p className="text-[11px] text-slate-400 line-clamp-1">{lesson.summary}</p>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 line-clamp-1">
+                          {lesson.formula || lesson.titleEn}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Selected Lesson Details Card */}
-          {selectedLesson && (
+          {activeDisplayedLesson && (
             <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-800">
                 <div>
                   <div className="flex items-center gap-2 mb-1">
                     <span className="text-xl">{selectedCourse.flag}</span>
                     <h3 className="font-bold text-lg text-white">
-                      {appLang === 'ar' ? selectedLesson.title : selectedLesson.titleEn}
+                      {appLang === 'ar' ? activeDisplayedLesson.title : activeDisplayedLesson.titleEn}
                     </h3>
                   </div>
                   <span className="text-xs font-mono text-cyan-400 font-semibold">
-                    {selectedLesson.titleEn} • {selectedLesson.level}
+                    {activeDisplayedLesson.titleEn} • {activeDisplayedLesson.level}
                   </span>
                 </div>
 
-                {selectedLesson.formula && (
+                {activeDisplayedLesson.formula && (
                   <div className="px-3 py-1.5 rounded-xl bg-slate-950 border border-cyan-500/40 text-cyan-300 text-xs font-mono font-bold shadow-inner">
-                    {g.rulePrefix} {selectedLesson.formula}
+                    {g.rulePrefix} {activeDisplayedLesson.formula}
                   </div>
                 )}
               </div>
 
               {/* Explanation Text */}
               <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800/80 text-xs sm:text-sm text-slate-200 leading-relaxed">
-                {selectedLesson.explanation}
+                {activeDisplayedLesson.explanation}
               </div>
 
               {/* Examples with Audio Speech */}
@@ -231,7 +410,7 @@ export const GrammarHub: React.FC = () => {
                 </h4>
 
                 <div className="grid grid-cols-1 gap-2.5">
-                  {selectedLesson.examples.map((ex, i) => (
+                  {activeDisplayedLesson.examples.map((ex, i) => (
                     <div
                       key={i}
                       className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-start justify-between gap-3 text-xs"
@@ -259,14 +438,14 @@ export const GrammarHub: React.FC = () => {
               </div>
 
               {/* Key Tips */}
-              {selectedLesson.keyTips.length > 0 && (
+              {activeDisplayedLesson.keyTips.length > 0 && (
                 <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-800/50 space-y-2">
                   <h5 className="font-bold text-xs text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                     <span>{g.tipsHeading}</span>
                   </h5>
                   <ul className="space-y-1 text-xs text-emerald-100">
-                    {selectedLesson.keyTips.map((tip, idx) => (
+                    {activeDisplayedLesson.keyTips.map((tip, idx) => (
                       <li key={idx} className="flex items-start gap-1.5">
                         <span className="text-emerald-400 font-bold">•</span>
                         <span>{tip}</span>
@@ -307,24 +486,60 @@ export const GrammarHub: React.FC = () => {
 
           {/* Questions List */}
           <div className="space-y-5">
-            {selectedCourse.quizzes.map((quiz, qIdx) => {
+            {filteredQuizzes.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-slate-950/60 border border-slate-800 text-center space-y-2">
+                <p className="text-xs text-slate-400">{g.noSearchResults}</p>
+              </div>
+            ) : (
+              filteredQuizzes.map((quiz, qIdx) => {
               const selectedOpt = userAnswers[quiz.id];
               const isCorrect = selectedOpt === quiz.correctIndex;
+              const isArabicCourse = selectedCourse.langCode === 'ar';
 
               return (
                 <div
                   key={quiz.id}
                   className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3"
                 >
-                  <div className="flex items-start gap-2">
-                    <span className="w-6 h-6 rounded-full bg-slate-800 text-slate-300 flex items-center justify-center font-bold text-xs shrink-0">
+                  {/* Arabic Prompt + Question Number */}
+                  <div className="flex items-start gap-2.5">
+                    <span className="w-6 h-6 rounded-full bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
                       {qIdx + 1}
                     </span>
-                    <h4 className="font-bold text-sm text-white">{quiz.question}</h4>
+                    <div className="flex-1 space-y-2">
+                      <h4 dir="rtl" className="font-bold text-sm text-white leading-relaxed text-start">
+                        {quiz.questionAr || quiz.question}
+                      </h4>
+
+                      {/* Target Language Sentence / Prompt with Audio */}
+                      {quiz.questionTarget && (
+                        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-900/90 border border-cyan-500/25">
+                          <p
+                            dir={isArabicCourse ? 'rtl' : 'ltr'}
+                            className="font-bold text-xs sm:text-sm text-cyan-300 leading-relaxed flex-1 text-start"
+                          >
+                            {quiz.questionTarget}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              speakText(
+                                quiz.speakSample || quiz.questionTarget,
+                                selectedCourse.langCode
+                              )
+                            }
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-cyan-300 transition shrink-0"
+                            title={t.common.listen}
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Options */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 ps-7">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 ps-8">
                     {quiz.options.map((opt, optIdx) => {
                       const isChosen = selectedOpt === optIdx;
                       let btnStyle = 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800';
@@ -343,9 +558,13 @@ export const GrammarHub: React.FC = () => {
                         <button
                           key={optIdx}
                           onClick={() => handleSelectQuizAnswer(quiz.id, optIdx)}
-                          className={`p-3 rounded-xl border text-start text-xs font-semibold transition ${btnStyle}`}
+                          dir={isArabicCourse ? 'rtl' : 'ltr'}
+                          className={`p-3 rounded-xl border text-start text-xs font-semibold transition flex items-center gap-2 ${btnStyle}`}
                         >
-                          {opt}
+                          <span className="w-5 h-5 rounded-md bg-slate-800/80 text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {String.fromCharCode(65 + optIdx)}
+                          </span>
+                          <span className="flex-1">{opt}</span>
                         </button>
                       );
                     })}
@@ -354,21 +573,35 @@ export const GrammarHub: React.FC = () => {
                   {/* Explanation after submission */}
                   {quizSubmitted && (
                     <div
-                      className={`p-3 rounded-xl text-xs space-y-1 ${
+                      dir="rtl"
+                      className={`p-3 rounded-xl text-xs space-y-1.5 ${
                         isCorrect
                           ? 'bg-emerald-950/40 border border-emerald-800/60 text-emerald-200'
                           : 'bg-red-950/40 border border-red-800/60 text-red-200'
                       }`}
                     >
-                      <p className="font-bold">
-                        {isCorrect ? g.correctAnswer : g.wrongAnswer}
-                      </p>
-                      <p className="text-slate-300 text-[11px]">{quiz.explanation}</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold">
+                          {isCorrect ? g.correctAnswer : g.wrongAnswer}
+                        </p>
+                        {quiz.speakSample && (
+                          <button
+                            type="button"
+                            onClick={() => speakText(quiz.speakSample!, selectedCourse.langCode)}
+                            className="px-2 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-800 text-[11px] font-bold text-cyan-300 flex items-center gap-1 transition"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>{t.common.listen}</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-slate-200 text-[11px] leading-relaxed">{quiz.explanation}</p>
                     </div>
                   )}
                 </div>
               );
-            })}
+              })
+            )}
           </div>
 
           {/* Submit / Retake Button */}

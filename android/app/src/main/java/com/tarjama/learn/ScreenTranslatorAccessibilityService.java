@@ -86,7 +86,7 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // On-demand screen text extraction when the floating ball is dragged & released.
+        // On-demand screen text extraction when the magnifier/floating ball is used.
     }
 
     @Override
@@ -137,15 +137,14 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
                 }
             }
 
-            if (results.isEmpty()) {
-                AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
-                if (activeRoot != null) {
-                    CharSequence pkg = activeRoot.getPackageName();
-                    if (pkg == null || !ownPkg.equals(pkg.toString())) {
-                        traverseNode(activeRoot, 0, screenW, screenH, seen, results);
-                    }
-                    safeRecycle(activeRoot);
+            // Always also check active root window (e.g. launcher home screen & widgets)
+            AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+            if (activeRoot != null) {
+                CharSequence pkg = activeRoot.getPackageName();
+                if (pkg == null || !ownPkg.equals(pkg.toString())) {
+                    traverseNode(activeRoot, 0, screenW, screenH, seen, results);
                 }
+                safeRecycle(activeRoot);
             }
         } catch (Throwable ignored) {}
 
@@ -157,8 +156,8 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
             }
         });
 
-        if (results.size() > 28) {
-            return new ArrayList<>(results.subList(0, 28));
+        if (results.size() > 36) {
+            return new ArrayList<>(results.subList(0, 36));
         }
         return results;
     }
@@ -171,7 +170,7 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
         Set<String> seen,
         List<ScreenTextBlock> out
     ) {
-        if (node == null || depth > 24 || out.size() >= 60) {
+        if (node == null || depth > 28 || out.size() >= 80) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2 && !node.isVisibleToUser()) {
@@ -182,6 +181,12 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
         if (TextUtils.isEmpty(rawText)) {
             rawText = node.getContentDescription();
         }
+        if (TextUtils.isEmpty(rawText) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            rawText = node.getHintText();
+        }
+        if (TextUtils.isEmpty(rawText) && Build.VERSION.SDK_INT >= 30) {
+            rawText = node.getStateDescription();
+        }
 
         if (!TextUtils.isEmpty(rawText)) {
             String text = rawText.toString().replaceAll("\\s+", " ").trim();
@@ -189,20 +194,19 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
                 Rect rect = new Rect();
                 node.getBoundsInScreen(rect);
                 if (
-                    rect.width() >= 18 &&
-                    rect.height() >= 14 &&
+                    rect.width() >= 14 &&
+                    rect.height() >= 12 &&
                     rect.right > 0 &&
                     rect.bottom > 0 &&
                     rect.left < screenW &&
                     rect.top < screenH
                 ) {
-                    // Clamp to visible screen
                     rect.left = Math.max(0, rect.left);
                     rect.top = Math.max(0, rect.top);
                     rect.right = Math.min(screenW, rect.right);
                     rect.bottom = Math.min(screenH, rect.bottom);
 
-                    String key = text + "@" + (rect.top / 24) + ":" + (rect.left / 24);
+                    String key = text + "@" + (rect.top / 20) + ":" + (rect.left / 20);
                     if (!seen.contains(key)) {
                         seen.add(key);
                         out.add(new ScreenTextBlock(rect, text));
@@ -222,10 +226,9 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
     }
 
     private boolean isTranslatableText(String text) {
-        if (text.length() < 2 || text.length() > 450) {
+        if (text.length() < 2 || text.length() > 500) {
             return false;
         }
-        // Ignore pure timestamps, percentages, symbols, or single numbers
         if (text.matches("^[0-9:%.,\\s/+\\-()•|]+$")) {
             return false;
         }
@@ -233,15 +236,27 @@ public class ScreenTranslatorAccessibilityService extends AccessibilityService {
     }
 
     public static ScreenTextBlock findClosestBlock(List<ScreenTextBlock> blocks, int x, int y) {
+        ScreenTextBlock bestContaining = null;
+        long smallestArea = Long.MAX_VALUE;
+        for (ScreenTextBlock b : blocks) {
+            if (b.bounds.contains(x, y)) {
+                long area = (long) Math.max(1, b.bounds.width()) * Math.max(1, b.bounds.height());
+                if (area < smallestArea) {
+                    smallestArea = area;
+                    bestContaining = b;
+                }
+            }
+        }
+        if (bestContaining != null) {
+            return bestContaining;
+        }
+
         ScreenTextBlock best = null;
         double bestDist = Double.MAX_VALUE;
         for (ScreenTextBlock b : blocks) {
-            if (b.bounds.contains(x, y)) {
-                return b;
-            }
-            int cx = b.bounds.centerX();
-            int cy = b.bounds.centerY();
-            double dist = Math.hypot(cx - x, cy - y);
+            int clampedX = Math.max(b.bounds.left, Math.min(x, b.bounds.right));
+            int clampedY = Math.max(b.bounds.top, Math.min(y, b.bounds.bottom));
+            double dist = Math.hypot(clampedX - x, clampedY - y);
             if (dist < bestDist) {
                 bestDist = dist;
                 best = b;

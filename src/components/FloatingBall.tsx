@@ -11,6 +11,7 @@ import {
   Smartphone,
   ShieldCheck,
   Sparkles,
+  Scan,
 } from 'lucide-react';
 import { executeTranslation, speakText } from '../services/translatorService.ts';
 import { AVAILABLE_PACKS } from '../services/offlineData.ts';
@@ -40,6 +41,15 @@ interface DragScreenResult {
   y: number;
 }
 
+interface FullScreenChip {
+  id: string;
+  original: string;
+  translated: string;
+  top: number;
+  left: number;
+  maxWidth: number;
+}
+
 export const FloatingBall: React.FC<FloatingBallProps> = ({
   forceOffline,
   onNavigateToSimulator,
@@ -65,6 +75,10 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
   const [accessibilityGranted, setAccessibilityGranted] = useState(false);
   const [externalMsg, setExternalMsg] = useState<string | null>(null);
   const [dragResult, setDragResult] = useState<DragScreenResult | null>(null);
+
+  const [fullScreenChips, setFullScreenChips] = useState<FullScreenChip[]>([]);
+  const [fullScreenLoading, setFullScreenLoading] = useState(false);
+  const [fullScreenActive, setFullScreenActive] = useState(false);
 
   const ballRef = useRef<HTMLDivElement>(null);
   const pointerOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -98,14 +112,21 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     for (const el of elements) {
       if (!(el instanceof HTMLElement)) continue;
       if (el.closest('[data-floating-ball-root="true"]')) continue;
-      if (el.tagName === 'HTML' || el.tagName === 'BODY') continue;
+      if (el.tagName === 'HTML' || el.tagName === 'BODY' || el.tagName === 'MAIN') continue;
 
       const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (text.length >= 2 && text.length <= 420) {
+      if (text.length >= 2 && text.length <= 360) {
         return text;
       }
-      if (text.length > 420) {
-        return text.slice(0, 320).trim();
+    }
+
+    for (const el of elements) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest('[data-floating-ball-root="true"]')) continue;
+      if (el.tagName === 'HTML' || el.tagName === 'BODY') continue;
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text.length >= 2) {
+        return text.slice(0, 260).trim();
       }
     }
 
@@ -114,13 +135,22 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     return fallbackText.slice(0, 220).trim();
   };
 
-  const translateScreenAtDrop = async (clientX: number, clientY: number, dropPos: { x: number; y: number }) => {
+  const translateSpotAtDrop = async (clientX: number, clientY: number, dropPos: { x: number; y: number }) => {
     setIsOpen(false);
+    setFullScreenActive(false);
+    setFullScreenChips([]);
 
-    // If dropped over the simulated phone screen, trigger full simulator translation
+    // If dropped over a specific simulated message inside phone simulator, translate that element
     const elements = document.elementsFromPoint(clientX, clientY);
-    if (elements.some((el) => el instanceof HTMLElement && el.closest('#phone-screen-container'))) {
-      window.dispatchEvent(new CustomEvent('tarjuman-sim-translate-screen'));
+    const simMessage = elements.find(
+      (el): el is HTMLElement => el instanceof HTMLElement && Boolean(el.dataset.simMessageId)
+    );
+    if (simMessage?.dataset.simMessageId) {
+      window.dispatchEvent(
+        new CustomEvent('tarjuman-sim-translate-spot', {
+          detail: { id: simMessage.dataset.simMessageId },
+        })
+      );
     }
 
     const extracted = extractReadableTextAtPoint(clientX, clientY);
@@ -165,6 +195,89 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     }
   };
 
+  const handleTranslateFullScreen = async () => {
+    setIsOpen(false);
+    setDragResult(null);
+
+    if (document.getElementById('phone-screen-container')) {
+      window.dispatchEvent(new CustomEvent('tarjuman-sim-translate-screen'));
+    }
+
+    if (forceOffline && !isPackDownloaded(targetLang)) {
+      setFullScreenActive(true);
+      setFullScreenLoading(false);
+      setFullScreenChips([
+        {
+          id: 'missing',
+          original: t.common.missingPackTitle,
+          translated: `⚠️ ${t.common.missingPackTitle} (${getLangName(targetLang)})`,
+          top: 96,
+          left: Math.max(16, window.innerWidth / 2 - 140),
+          maxWidth: 280,
+        },
+      ]);
+      return;
+    }
+
+    setFullScreenActive(true);
+    setFullScreenLoading(true);
+    setFullScreenChips([]);
+
+    const mainEl = document.querySelector('main');
+    const candidates = Array.from(
+      (mainEl || document.body).querySelectorAll('h1, h2, h3, h4, p, button, span, label')
+    ) as HTMLElement[];
+
+    const seenTexts = new Set<string>();
+    const blocks: Array<{ text: string; rect: DOMRect }> = [];
+
+    for (const el of candidates) {
+      if (el.closest('[data-floating-ball-root="true"]')) continue;
+      if (el.children.length > 2) continue;
+      const rect = el.getBoundingClientRect();
+      if (
+        rect.width < 32 ||
+        rect.height < 14 ||
+        rect.bottom < 64 ||
+        rect.top > window.innerHeight - 24
+      ) {
+        continue;
+      }
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 3 || txt.length > 220) continue;
+      if (/^[0-9:%.,\s/+\-()•|]+$/.test(txt)) continue;
+      if (seenTexts.has(txt)) continue;
+      seenTexts.add(txt);
+      blocks.push({ text: txt, rect });
+      if (blocks.length >= 12) break;
+    }
+
+    const translatedChips: FullScreenChip[] = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      try {
+        const res = await executeTranslation(b.text, sourceLang, targetLang, false, forceOffline);
+        const out = res.result.translatedText?.trim();
+        if (out && out !== b.text) {
+          const maxW = Math.min(280, Math.max(150, b.rect.width));
+          translatedChips.push({
+            id: `fs_${i}`,
+            original: b.text,
+            translated: out,
+            top: Math.max(78, Math.min(window.innerHeight - 70, b.rect.top)),
+            left: Math.max(10, Math.min(window.innerWidth - maxW - 10, b.rect.left)),
+            maxWidth: maxW,
+          });
+        }
+      } catch {
+        // Skip failed element
+      }
+    }
+
+    setFullScreenChips(translatedChips);
+    setFullScreenLoading(false);
+  };
+
   const handlePointerDown = (e: React.PointerEvent) => {
     setIsDragging(true);
     setHasMoved(false);
@@ -199,8 +312,8 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
 
     if (movedRef.current) {
-      // Moved and released -> Translate screen under the ball
-      translateScreenAtDrop(e.clientX, e.clientY, position);
+      // Moved & released with magnifier lens 🔍 -> Translate spot under the lens
+      translateSpotAtDrop(e.clientX, e.clientY, position);
     } else {
       // Stationary tap -> Open/close popup panel
       setDragResult(null);
@@ -255,7 +368,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
 
   return (
     <>
-      {/* Draggable Floating Ball */}
+      {/* Draggable Floating Ball / Magnifier Lens (🔍 when dragging) */}
       <div
         ref={ballRef}
         data-floating-ball-root="true"
@@ -272,17 +385,31 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
       >
         <div className="relative group">
           <div
-            className={`absolute -inset-1.5 bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-600 rounded-full blur-sm transition duration-300 ${
-              isDragging ? 'opacity-100 scale-110' : 'opacity-70 group-hover:opacity-100 animate-pulse'
+            className={`absolute -inset-1.5 rounded-full blur-sm transition duration-300 ${
+              isDragging
+                ? 'bg-gradient-to-r from-red-500 via-rose-500 to-amber-500 opacity-100 scale-110'
+                : 'bg-gradient-to-r from-cyan-500 via-blue-500 to-indigo-600 opacity-70 group-hover:opacity-100 animate-pulse'
             }`}
           />
 
-          <div className="relative w-14 h-14 rounded-full bg-gradient-to-tr from-slate-900 via-slate-800 to-blue-950 border-2 border-cyan-400/85 shadow-2xl flex items-center justify-center text-white overflow-hidden">
+          <div
+            className={`relative w-14 h-14 rounded-full shadow-2xl flex items-center justify-center text-white overflow-hidden border-2 transition-colors ${
+              isDragging
+                ? 'bg-gradient-to-tr from-zinc-900 via-rose-950 to-red-900 border-red-400'
+                : 'bg-gradient-to-tr from-slate-900 via-slate-800 to-blue-950 border-cyan-400/85'
+            }`}
+          >
             <div className="absolute top-0 inset-x-0 h-1/2 bg-gradient-to-b from-white/20 to-transparent rounded-t-full pointer-events-none" />
 
             <div className="flex flex-col items-center justify-center">
-              <span className="text-xl leading-none">🔮</span>
-              <span className="text-[8px] font-bold tracking-tight text-cyan-300 mt-0.5">{fb.ballWord}</span>
+              <span className="text-xl leading-none">{isDragging ? '🔍' : '🔮'}</span>
+              <span
+                className={`text-[8px] font-bold tracking-tight mt-0.5 ${
+                  isDragging ? 'text-rose-200' : 'text-cyan-300'
+                }`}
+              >
+                {fb.ballWord}
+              </span>
             </div>
 
             <div
@@ -294,7 +421,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
           </div>
 
           {/* Active External Overlay Indicator Badge on the Ball */}
-          {externalRunning && (
+          {externalRunning && !isDragging && (
             <span
               className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-emerald-500 border-2 border-slate-950 flex items-center justify-center shadow"
               title={t.header.externalActiveBadge}
@@ -311,20 +438,61 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
         </div>
       </div>
 
-      {/* Screen-Drop Translation Result Bubble (triggered on drag & release) */}
+      {/* Full-Screen In-App Translation Overlays */}
+      {fullScreenActive && (
+        <div data-floating-ball-root="true">
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 backdrop-blur-xl border border-cyan-400/60 rounded-full px-4 py-1.5 shadow-2xl flex items-center gap-3 text-xs">
+            <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+              <Scan className="w-3.5 h-3.5 text-cyan-400" />
+              <span>
+                {fullScreenLoading
+                  ? fb.translating
+                  : `${fb.fullScreenTranslatedBanner} (${fullScreenChips.length})`}
+              </span>
+            </span>
+            <button
+              onClick={() => {
+                setFullScreenActive(false);
+                setFullScreenChips([]);
+              }}
+              className="text-rose-300 hover:text-rose-200 font-bold flex items-center gap-1"
+            >
+              <span>{t.common.close}</span>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {fullScreenChips.map((chip) => (
+            <button
+              key={chip.id}
+              onClick={() => handleCopy(chip.translated)}
+              style={{
+                top: chip.top,
+                left: chip.left,
+                maxWidth: chip.maxWidth,
+              }}
+              className="fixed z-40 text-start px-2.5 py-1.5 rounded-xl bg-slate-950/95 border border-cyan-500/50 text-cyan-100 text-[11px] font-semibold shadow-xl hover:border-cyan-300 transition line-clamp-3"
+              title={`${chip.original} → ${chip.translated}`}
+            >
+              {chip.translated}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Magnifier Spot Translation Result Bubble (triggered on drag & release like 🔍) */}
       {dragResult && !isOpen && (
         <div
           data-floating-ball-root="true"
           style={{
-            top: Math.max(12, Math.min(dragResult.y + 66, window.innerHeight - 210)),
+            top: Math.max(12, Math.min(dragResult.y + 66, window.innerHeight - 250)),
             left: Math.max(12, Math.min(dragResult.x - 110, window.innerWidth - 310)),
           }}
-          className="fixed z-50 w-72 bg-slate-900/95 backdrop-blur-xl border border-cyan-500/45 rounded-2xl shadow-2xl shadow-cyan-950/60 p-3 text-slate-100 animate-in fade-in zoom-in-95 duration-150 space-y-2"
+          className="fixed z-50 w-76 bg-slate-900/95 backdrop-blur-xl border border-red-500/45 rounded-2xl shadow-2xl shadow-rose-950/40 p-3 text-slate-100 animate-in fade-in zoom-in-95 duration-150 space-y-2"
         >
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
-            <span className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{fb.screenTranslatedChip}</span>
+            <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+              <span>{fb.magnifierSpotChip}</span>
             </span>
             <button
               onClick={() => setDragResult(null)}
@@ -367,15 +535,24 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
               </div>
             </div>
           )}
+
+          {/* Direct Full-Screen Translate Button right on the spot card */}
+          <button
+            onClick={handleTranslateFullScreen}
+            className="w-full py-1.5 px-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow transition"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{fb.translateFullScreenBtn}</span>
+          </button>
         </div>
       )}
 
-      {/* Sleek Floating Translation Popup Panel (matching Image 1 on stationary tap) */}
+      {/* Sleek Floating Translation Popup Panel (on stationary tap) */}
       {isOpen && (
         <div
           data-floating-ball-root="true"
           style={{
-            top: Math.min(position.y + 65, window.innerHeight - 440),
+            top: Math.min(position.y + 65, window.innerHeight - 470),
             left: Math.max(16, Math.min(position.x - 140, window.innerWidth - 360)),
           }}
           className="fixed z-50 w-84 sm:w-96 bg-slate-900/95 backdrop-blur-xl border border-cyan-500/30 rounded-2xl shadow-2xl shadow-cyan-950/50 p-4 text-slate-100 animate-in fade-in zoom-in-95 duration-200"
@@ -523,8 +700,17 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
             ) : null}
           </div>
 
+          {/* Dedicated Translate Full Screen Button */}
+          <button
+            onClick={handleTranslateFullScreen}
+            className="mt-3 w-full py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:brightness-110 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-cyan-950/40 transition"
+          >
+            <Scan className="w-4 h-4" />
+            <span>{fb.translateFullScreenBtn}</span>
+          </button>
+
           {/* Outside-App Activation & Screen Permission Strip */}
-          <div className="mt-3 p-2 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-1.5">
+          <div className="mt-2.5 p-2 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-bold text-cyan-300 flex items-center gap-1.5">
                 <Smartphone className="w-3.5 h-3.5 text-cyan-400" />

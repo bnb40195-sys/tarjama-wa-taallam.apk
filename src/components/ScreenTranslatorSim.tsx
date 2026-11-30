@@ -64,14 +64,22 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
       });
     };
     const handleSimTranslate = () => setIsScreenTranslated(true);
+    const handleSimSpot = (ev: Event) => {
+      const custom = ev as CustomEvent<{ id?: string }>;
+      if (custom.detail?.id) {
+        setHoveredElementId(custom.detail.id);
+      }
+    };
     syncStatus();
     const unsub = subscribeExternalBallChanged(syncStatus);
     window.addEventListener('focus', syncStatus);
     window.addEventListener('tarjuman-sim-translate-screen', handleSimTranslate);
+    window.addEventListener('tarjuman-sim-translate-spot', handleSimSpot);
     return () => {
       unsub();
       window.removeEventListener('focus', syncStatus);
       window.removeEventListener('tarjuman-sim-translate-screen', handleSimTranslate);
+      window.removeEventListener('tarjuman-sim-translate-spot', handleSimSpot);
     };
   }, []);
 
@@ -181,7 +189,16 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
     if (ballMoved) {
       setBallMenuOpen(false);
-      setIsScreenTranslated(true);
+      // Translate the message directly under the dropped magnifier lens inside the simulator
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const targetMsg = els.find(
+        (el): el is HTMLElement => el instanceof HTMLElement && Boolean(el.dataset.simMessageId)
+      );
+      if (targetMsg?.dataset.simMessageId) {
+        setHoveredElementId(targetMsg.dataset.simMessageId);
+      } else {
+        setIsScreenTranslated(true);
+      }
     }
   };
 
@@ -298,7 +315,9 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
               }`}
             >
               <Sparkles className="w-4 h-4" />
-              <span>{isScreenTranslated ? s.restoreOriginal : s.translateFullScreen}</span>
+              <span>
+                {isScreenTranslated ? s.restoreOriginal : t.floatingBall.translateFullScreenBtn}
+              </span>
             </button>
           </div>
         </div>
@@ -424,7 +443,11 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                 className="absolute top-0 left-0 z-40 cursor-grab active:cursor-grabbing transition-transform"
               >
                 <div className="relative group">
-                  <div className="absolute -inset-2 bg-cyan-500/60 rounded-full blur-md animate-pulse" />
+                  <div
+                    className={`absolute -inset-2 rounded-full blur-md animate-pulse ${
+                      isDraggingBall ? 'bg-red-500/70' : 'bg-cyan-500/60'
+                    }`}
+                  />
                   <div
                     onClick={(e) => {
                       e.stopPropagation();
@@ -432,9 +455,13 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                         setBallMenuOpen((prev) => !prev);
                       }
                     }}
-                    className="relative w-12 h-12 rounded-full bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-700 border-2 border-white/80 shadow-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:scale-110 active:scale-95 transition"
+                    className={`relative w-12 h-12 rounded-full border-2 border-white/85 shadow-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:scale-110 active:scale-95 transition ${
+                      isDraggingBall
+                        ? 'bg-gradient-to-tr from-zinc-900 via-rose-800 to-red-600 border-red-300'
+                        : 'bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-700'
+                    }`}
                   >
-                    <span className="text-base">🔮</span>
+                    <span className="text-base">{isDraggingBall ? '🔍' : '🔮'}</span>
                     <span className="text-[7px] font-black tracking-tighter">{s.ballLabel}</span>
                   </div>
 
@@ -511,6 +538,7 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                       return (
                         <div
                           key={msg.id}
+                          data-sim-message-id={msg.id}
                           onMouseEnter={() => setHoveredElementId(msg.id)}
                           onMouseLeave={() => setHoveredElementId(null)}
                           className={`flex flex-col ${msg.isMe ? 'items-end' : 'items-start'} group`}

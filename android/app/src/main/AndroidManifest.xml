@@ -24,6 +24,14 @@
 
         </activity>
 
+        <activity
+            android:name=".LockScreenWordActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:theme="@style/AppTheme.NoActionBar" />
+
         <service
             android:name=".FloatingBallService"
             android:enabled="true"
@@ -32,6 +40,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating screen translator overlay ball over home screen and other apps" />
+        </service>
+
+        <service
+            android:name=".LockScreenWordService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Display daily vocabulary learning word card on Android lock screen" />
         </service>
 
         <service

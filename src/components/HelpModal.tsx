@@ -16,11 +16,12 @@ import {
 } from 'lucide-react';
 
 import { useI18n } from '../services/i18nContext.tsx';
+import { AppTab } from './Header.tsx';
 
 interface HelpModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onNavigateTab: (tab: 'text' | 'camera' | 'video' | 'screen' | 'grammar' | 'appsFiles' | 'packs') => void;
+  onNavigateTab: (tab: AppTab) => void;
 }
 
 export const HelpModal: React.FC<HelpModalProps> = ({

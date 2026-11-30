@@ -1,16 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { Header } from './components/Header.tsx';
+import { AppTab, Header } from './components/Header.tsx';
 import { TextTranslator } from './components/TextTranslator.tsx';
 import { CameraTranslator } from './components/CameraTranslator.tsx';
 import { VideoTranslator } from './components/VideoTranslator.tsx';
 import { ScreenTranslatorSim } from './components/ScreenTranslatorSim.tsx';
 import { GrammarHub } from './components/GrammarHub.tsx';
+import { VocabLexiconHub } from './components/VocabLexiconHub.tsx';
 import { OfflinePacksModal } from './components/OfflinePacksModal.tsx';
 import { HistoryDrawer } from './components/HistoryDrawer.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { HelpModal } from './components/HelpModal.tsx';
-import { FloatingBall } from './components/FloatingBall.tsx';
 import { AppFilesTranslator } from './components/AppFilesTranslator.tsx';
+import { LockScreenWord } from './components/LockScreenWord.tsx';
 import {
   AppNetworkMode,
   getAppNetworkMode,
@@ -35,13 +36,11 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const isOffline = networkMode === 'offline' || !isBrowserOnline;
-  const [activeTab, setActiveTab] = useState<'text' | 'camera' | 'video' | 'screen' | 'grammar' | 'appsFiles' | 'packs'>('text');
-  const [floatingBallEnabled, setFloatingBallEnabled] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<AppTab>('text');
   const [packsModalOpen, setPacksModalOpen] = useState<boolean>(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState<boolean>(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(false);
   const [helpModalOpen, setHelpModalOpen] = useState<boolean>(false);
-  const [floatingBallResetKey, setFloatingBallResetKey] = useState<number>(0);
 
   // Monitor online / offline network events
   useEffect(() => {
@@ -75,10 +74,6 @@ export default function App() {
     setAppLang(resolved);
   };
 
-  const handleResetFloatingBall = () => {
-    setFloatingBallResetKey((prev) => prev + 1);
-  };
-
   const t = UI_LOCALES[appLang] || UI_LOCALES.ar;
 
   return (
@@ -94,9 +89,6 @@ export default function App() {
           onOpenHistory={() => setHistoryDrawerOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onOpenHelp={() => setHelpModalOpen(true)}
-          floatingBallEnabled={floatingBallEnabled}
-          onToggleFloatingBall={() => setFloatingBallEnabled((prev) => !prev)}
-          onSetFloatingBallEnabled={(enabled) => setFloatingBallEnabled(enabled)}
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           appLang={appLang}
@@ -137,6 +129,17 @@ export default function App() {
             <GrammarHub />
           )}
 
+          {activeTab === 'vocab' && (
+            <VocabLexiconHub forceOffline={isOffline} />
+          )}
+
+          {activeTab === 'lockWord' && (
+            <LockScreenWord
+              forceOffline={isOffline}
+              onBack={() => setActiveTab('text')}
+            />
+          )}
+
           {activeTab === 'appsFiles' && (
             <AppFilesTranslator
               forceOffline={isOffline}
@@ -155,16 +158,6 @@ export default function App() {
             />
           )}
         </main>
-
-        {/* Draggable Floating Ball Widget */}
-        {floatingBallEnabled && (
-          <FloatingBall
-            key={floatingBallResetKey}
-            forceOffline={isOffline}
-            onNavigateToSimulator={() => setActiveTab('screen')}
-            onClose={() => setFloatingBallEnabled(false)}
-          />
-        )}
 
         {/* Offline Packs Modal */}
         <OfflinePacksModal
@@ -187,7 +180,6 @@ export default function App() {
           onClose={() => setSettingsModalOpen(false)}
           appLang={appLang}
           onAppLangChange={handleAppLangChange}
-          onResetFloatingBall={handleResetFloatingBall}
         />
 
         {/* Help & User Guide Modal */}

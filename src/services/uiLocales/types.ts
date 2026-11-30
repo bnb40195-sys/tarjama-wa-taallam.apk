@@ -94,6 +94,8 @@ export interface UiTranslations {
       video: string;
       screen: string;
       grammar: string;
+      vocab: string;
+      lockWord: string;
       appsFiles: string;
       packs: string;
     };
@@ -257,6 +259,7 @@ export interface UiTranslations {
     catAll: string;
     catTenses: string;
     catStructure: string;
+    catVerbs: string;
     catQuiz: string;
     lessonsListTitle: string;
     rulePrefix: string;
@@ -272,6 +275,29 @@ export interface UiTranslations {
     wrongAnswer: string;
     submitQuiz: string;
     retakeQuiz: string;
+    searchPlaceholder: string;
+    otherLangResults: string;
+    noSearchResults: string;
+  };
+
+  vocabTab: {
+    title: string;
+    badge: string;
+    subtitle: string;
+    searchPlaceholder: string;
+    analyzeBtn: string;
+    analyzingBtn: string;
+    sourceLangLabel: string;
+    targetLangLabel: string;
+    wordsListTitle: string;
+    explanationHeading: string;
+    synonymsHeading: string;
+    antonymsHeading: string;
+    examplesHeading: string;
+    allLangsHeading: string;
+    partOfSpeechLabel: string;
+    emptyResult: string;
+    noDataHint: string;
   };
 
   appsFilesTab: {
@@ -459,5 +485,44 @@ export interface UiTranslations {
     screenTranslatedChip: string;
     screenPermBtn: string;
     translateScreenBtn: string;
+    translateFullScreenBtn: string;
+    magnifierSpotChip: string;
+    fullScreenTranslatedBanner: string;
+  };
+
+  lockWordTab: {
+    title: string;
+    subtitle: string;
+    searchWord: string;
+    searchPlaceholder: string;
+    enableBtn: string;
+    disableBtn: string;
+    enabledBadge: string;
+    disabledBadge: string;
+    previewLockBtn: string;
+    exitPreviewBtn: string;
+    nextWordHint: string;
+    favoritesTitle: string;
+    emptyFavs: string;
+    themeLabel: string;
+    langAll: string;
+    meaningLabel: string;
+    swipeUpHint: string;
+    nativePermWarn: string;
+    enabledSuccess: string;
+    disabledSuccess: string;
+    addSearchWordBtn: string;
+    modeBoth: string;
+    modeWords: string;
+    modeGrammar: string;
+    wordLangLabel: string;
+    uploadBgBtn: string;
+    resetBgBtn: string;
+    grammarBadge: string;
+    wordBadge: string;
+    formulaLabel: string;
+    explanationLabel: string;
+    synonymsLabel: string;
+    antonymLabel: string;
   };
 }

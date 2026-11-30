@@ -63,6 +63,7 @@ public class FloatingBallService extends Service {
     public static final String ACTION_START = "com.tarjama.learn.ACTION_START_FLOATING_BALL";
     public static final String ACTION_STOP = "com.tarjama.learn.ACTION_STOP_FLOATING_BALL";
     public static final String ACTION_UPDATE_CONFIG = "com.tarjama.learn.ACTION_UPDATE_FLOATING_BALL";
+    public static final String ACTION_TRANSLATE_FULL_SCREEN = "com.tarjama.learn.ACTION_TRANSLATE_FULL_SCREEN";
     public static final String EXTRA_TARGET_LANG = "targetLang";
     public static final String EXTRA_SOURCE_LANG = "sourceLang";
     public static final String EXTRA_FORCE_OFFLINE = "forceOffline";
@@ -79,9 +80,13 @@ public class FloatingBallService extends Service {
     private WindowManager windowManager;
     private View ballView;
     private View ballGlowView;
+    private FrameLayout ballSphereView;
+    private TextView ballIconView;
+    private TextView ballLabelView;
     private View ballStatusDot;
     private View panelView;
     private View screenBannerView;
+    private View spotResultCardView;
     private View permissionPromptView;
     private final List<View> screenOverlayViews = new ArrayList<>();
 
@@ -170,6 +175,11 @@ public class FloatingBallService extends Service {
                 setTargetLanguageByCode(reqTarget);
             }
             refreshModeUI();
+
+            if (ACTION_TRANSLATE_FULL_SCREEN.equals(action)) {
+                hideOverlayPanel();
+                mainHandler.postDelayed(this::triggerFullScreenTranslation, 250);
+            }
         }
         running = true;
         return START_STICKY;
@@ -186,6 +196,7 @@ public class FloatingBallService extends Service {
         running = false;
         mainHandler.removeCallbacksAndMessages(null);
         clearScreenOverlays();
+        dismissSpotResultCard();
         dismissPermissionPrompt();
         removeViewsSafely();
         executor.shutdownNow();
@@ -231,17 +242,22 @@ public class FloatingBallService extends Service {
         }
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags);
 
+        Intent fullScreenIntent = new Intent(this, FloatingBallService.class);
+        fullScreenIntent.setAction(ACTION_TRANSLATE_FULL_SCREEN);
+        PendingIntent fullScreenPendingIntent = PendingIntent.getService(this, 2, fullScreenIntent, pendingFlags);
+
         Intent stopIntent = new Intent(this, FloatingBallService.class);
         stopIntent.setAction(ACTION_STOP);
         PendingIntent stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, pendingFlags);
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ترجمة وتعلّم — الكرة العائمة نشطة")
-            .setContentText("حرّك الكرة وأفلتها لترجمة الشاشة، أو انقر عليها لفتح لوحة الترجمة")
+            .setContentTitle("ترجمة وتعلّم — عدسة وكرة الترجمة نشطة")
+            .setContentText("اسحب العدسة 🔍 فوق النص لترجمته، أو انقر للوحة وترجمة الشاشة كاملة")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setContentIntent(contentIntent)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف الكرة", stopPendingIntent)
+            .addAction(android.R.drawable.ic_menu_view, "ترجمة شاشة كاملة", fullScreenPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "إيقاف", stopPendingIntent)
             .build();
 
         if (Build.VERSION.SDK_INT >= 34) {
@@ -284,32 +300,18 @@ public class FloatingBallService extends Service {
 
         FrameLayout wrapper = new FrameLayout(this);
 
-        // Soft outer cyan glow ring
+        // Soft outer glow ring
         View glow = new View(this);
-        GradientDrawable glowBg = new GradientDrawable();
-        glowBg.setShape(GradientDrawable.OVAL);
-        glowBg.setColor(Color.parseColor("#3806B6D4"));
-        glow.setBackground(glowBg);
         FrameLayout.LayoutParams glowLp = new FrameLayout.LayoutParams(outerSize, outerSize, Gravity.CENTER);
         wrapper.addView(glow, glowLp);
         ballGlowView = glow;
 
-        // Inner circular sphere matching screenshot
+        // Inner circular sphere
         FrameLayout sphereFrame = new FrameLayout(this);
-        GradientDrawable circleBg = new GradientDrawable(
-            GradientDrawable.Orientation.BL_TR,
-            new int[] {
-                Color.parseColor("#0F172A"),
-                Color.parseColor("#1E293B"),
-                Color.parseColor("#172554"),
-            }
-        );
-        circleBg.setShape(GradientDrawable.OVAL);
-        circleBg.setStroke(dp(2), Color.parseColor("#22D3EE"));
-        sphereFrame.setBackground(circleBg);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             sphereFrame.setElevation(dp(8));
         }
+        ballSphereView = sphereFrame;
 
         // Top gloss highlight
         View gloss = new View(this);
@@ -323,24 +325,23 @@ public class FloatingBallService extends Service {
         glossLp.topMargin = dp(3);
         sphereFrame.addView(gloss, glossLp);
 
-        // Center crystal ball emoji + label
+        // Center icon + label
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
 
         TextView icon = new TextView(this);
-        icon.setText("🔮");
         icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         icon.setGravity(Gravity.CENTER);
         icon.setIncludeFontPadding(false);
+        ballIconView = icon;
 
         TextView label = new TextView(this);
-        label.setText("ترجمة");
-        label.setTextColor(Color.parseColor("#67E8F9"));
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
         label.setTypeface(null, Typeface.BOLD);
         label.setGravity(Gravity.CENTER);
         label.setIncludeFontPadding(false);
+        ballLabelView = label;
 
         content.addView(icon);
         content.addView(label);
@@ -355,7 +356,7 @@ public class FloatingBallService extends Service {
         FrameLayout.LayoutParams sphereLp = new FrameLayout.LayoutParams(innerSize, innerSize, Gravity.CENTER);
         wrapper.addView(sphereFrame, sphereLp);
 
-        // Status indicator dot at bottom-right (amber for offline, emerald for online)
+        // Status indicator dot at bottom-right
         View dot = new View(this);
         FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(13), dp(13), Gravity.BOTTOM | Gravity.RIGHT);
         dotLp.rightMargin = dp(6);
@@ -365,6 +366,8 @@ public class FloatingBallService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             dot.setElevation(dp(10));
         }
+
+        setBallMagnifierMode(false);
 
         wrapper.setOnTouchListener(new View.OnTouchListener() {
             private int initialX;
@@ -390,7 +393,8 @@ public class FloatingBallService extends Service {
                         if (Math.hypot(dx, dy) > dp(6)) {
                             if (!isDrag) {
                                 isDrag = true;
-                                setBallDraggingHighlight(true);
+                                setBallMagnifierMode(true);
+                                dismissSpotResultCard();
                             }
                         }
                         if (isDrag) {
@@ -406,21 +410,22 @@ public class FloatingBallService extends Service {
                         return true;
 
                     case MotionEvent.ACTION_UP:
-                        setBallDraggingHighlight(false);
+                        setBallMagnifierMode(false);
                         if (isDrag) {
-                            // Dragged and released -> Translate the screen at drop position
+                            // Dragged & released like magnifier 🔍 -> Translate targeted text under the lens
                             int centerX = ballParams.x + (outerSize / 2);
                             int centerY = ballParams.y + (outerSize / 2);
                             hideOverlayPanel();
-                            triggerScreenTranslationAt(centerX, centerY);
+                            triggerSpotTranslationAt(centerX, centerY);
                         } else {
-                            // Tapped while stationary -> Open/close sleek popup panel
+                            // Stationary tap -> Open/close sleek popup panel
+                            dismissSpotResultCard();
                             toggleOverlayPanel();
                         }
                         return true;
 
                     case MotionEvent.ACTION_CANCEL:
-                        setBallDraggingHighlight(false);
+                        setBallMagnifierMode(false);
                         return true;
                 }
                 return false;
@@ -431,14 +436,40 @@ public class FloatingBallService extends Service {
         windowManager.addView(ballView, ballParams);
     }
 
-    private void setBallDraggingHighlight(boolean dragging) {
-        if (ballGlowView == null) return;
-        GradientDrawable glowBg = new GradientDrawable();
-        glowBg.setShape(GradientDrawable.OVAL);
-        glowBg.setColor(Color.parseColor(dragging ? "#8822D3EE" : "#3806B6D4"));
-        ballGlowView.setBackground(glowBg);
-        ballGlowView.setScaleX(dragging ? 1.12f : 1.0f);
-        ballGlowView.setScaleY(dragging ? 1.12f : 1.0f);
+    /**
+     * Switches the ball between idle (🔮 ترجمة) and active magnifier aiming lens (🔍 عدسة) matching the user's screenshot.
+     */
+    private void setBallMagnifierMode(boolean magnifierActive) {
+        if (ballGlowView != null) {
+            GradientDrawable glowBg = new GradientDrawable();
+            glowBg.setShape(GradientDrawable.OVAL);
+            glowBg.setColor(Color.parseColor(magnifierActive ? "#66EF4444" : "#3806B6D4"));
+            ballGlowView.setBackground(glowBg);
+            ballGlowView.setScaleX(magnifierActive ? 1.15f : 1.0f);
+            ballGlowView.setScaleY(magnifierActive ? 1.15f : 1.0f);
+        }
+        if (ballSphereView != null) {
+            GradientDrawable circleBg = new GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                magnifierActive
+                    ? new int[] { Color.parseColor("#18181B"), Color.parseColor("#7F1D1D") }
+                    : new int[] {
+                        Color.parseColor("#0F172A"),
+                        Color.parseColor("#1E293B"),
+                        Color.parseColor("#172554"),
+                    }
+            );
+            circleBg.setShape(GradientDrawable.OVAL);
+            circleBg.setStroke(dp(2), Color.parseColor(magnifierActive ? "#EF4444" : "#22D3EE"));
+            ballSphereView.setBackground(circleBg);
+        }
+        if (ballIconView != null) {
+            ballIconView.setText(magnifierActive ? "🔍" : "🔮");
+        }
+        if (ballLabelView != null) {
+            ballLabelView.setText(magnifierActive ? "عدسة" : "ترجمة");
+            ballLabelView.setTextColor(Color.parseColor(magnifierActive ? "#FCA5A5" : "#67E8F9"));
+        }
     }
 
     private void updateStatusDotColor() {
@@ -477,7 +508,7 @@ public class FloatingBallService extends Service {
             root.setElevation(dp(14));
         }
 
-        // Top Header Row matching screenshot: [✕] [↗↙]   [أوفلاين: حزم الجهاز 📴] [كرة الترجمة الفورية] [●]
+        // Top Header Row
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -513,12 +544,7 @@ public class FloatingBallService extends Service {
         LinearLayout titleWrap = new LinearLayout(this);
         titleWrap.setOrientation(LinearLayout.HORIZONTAL);
         titleWrap.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-        LinearLayout.LayoutParams titleWrapLp = new LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            1f
-        );
-        titleWrap.setLayoutParams(titleWrapLp);
+        titleWrap.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView title = new TextView(this);
         title.setText("كرة الترجمة الفورية");
@@ -532,8 +558,7 @@ public class FloatingBallService extends Service {
         titleDotBg.setShape(GradientDrawable.OVAL);
         titleDotBg.setColor(Color.parseColor("#06B6D4"));
         titleDot.setBackground(titleDotBg);
-        LinearLayout.LayoutParams tdLp = new LinearLayout.LayoutParams(dp(9), dp(9));
-        titleDot.setLayoutParams(tdLp);
+        titleDot.setLayoutParams(new LinearLayout.LayoutParams(dp(9), dp(9)));
 
         titleWrap.addView(modeBadgeView);
         titleWrap.addView(title);
@@ -555,7 +580,7 @@ public class FloatingBallService extends Service {
         divLp.bottomMargin = dp(10);
         root.addView(divider, divLp);
 
-        // Language Selector Bar: [targetLang ▾]   ⇄   [sourceLang ▾]
+        // Language Selector Bar
         LinearLayout langBar = new LinearLayout(this);
         langBar.setOrientation(LinearLayout.HORIZONTAL);
         langBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -623,7 +648,7 @@ public class FloatingBallService extends Service {
         root.addView(langBar);
         updateLangButtonsText();
 
-        // Instant Text Input Field matching screenshot
+        // Instant Text Input Field
         inputEditText = new EditText(this);
         inputEditText.setHint("اكتب أو الصق نصاً لترجمته فوراً...");
         inputEditText.setHintTextColor(Color.parseColor("#64748B"));
@@ -666,7 +691,7 @@ public class FloatingBallService extends Service {
         });
         root.addView(inputEditText);
 
-        // Result Card (visible once there is translated output)
+        // Result Card
         LinearLayout resWrap = new LinearLayout(this);
         resWrap.setOrientation(LinearLayout.VERTICAL);
         resWrap.setVisibility(View.GONE);
@@ -733,7 +758,7 @@ public class FloatingBallService extends Service {
         resultContainer = resWrap;
         root.addView(resWrap);
 
-        // Quick Actions Footer
+        // Quick Actions Footer featuring prominent Full-Screen Translate Button
         LinearLayout footerRow = new LinearLayout(this);
         footerRow.setOrientation(LinearLayout.HORIZONTAL);
         footerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -744,12 +769,11 @@ public class FloatingBallService extends Service {
         footerLp.topMargin = dp(10);
         footerRow.setLayoutParams(footerLp);
 
-        Button screenTranslateBtn = createPillButton("🌐 ترجمة الشاشة", "#0E7490", "#ECFEFF");
-        screenTranslateBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        screenTranslateBtn.setOnClickListener(v -> {
+        Button fullScreenTranslateBtn = createPillButton("⚡ ترجمة شاشة كاملة", "#0284C7", "#FFFFFF");
+        fullScreenTranslateBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f));
+        fullScreenTranslateBtn.setOnClickListener(v -> {
             hideOverlayPanel();
-            DisplayMetrics metrics = getResources().getDisplayMetrics();
-            triggerScreenTranslationAt(metrics.widthPixels / 2, metrics.heightPixels / 2);
+            triggerFullScreenTranslation();
         });
 
         Button pasteBtn = createPillButton("📋 لصق", "#1E293B", "#E2E8F0");
@@ -761,7 +785,7 @@ public class FloatingBallService extends Service {
             stopSelf();
         });
 
-        footerRow.addView(screenTranslateBtn);
+        footerRow.addView(fullScreenTranslateBtn);
         footerRow.addView(spaceView(6));
         footerRow.addView(pasteBtn);
         footerRow.addView(spaceView(6));
@@ -925,10 +949,209 @@ public class FloatingBallService extends Service {
     }
 
     // =========================================================================
-    // Screen Translation on Drag & Release ("عند تحريك و ضغط يترجم الشاشة")
+    // 1. Magnifier Spot Translation ("ترجمة الموضع بالعدسة 🔍 عند التحريك والإفلات")
     // =========================================================================
-    private void triggerScreenTranslationAt(int dropX, int dropY) {
+    private void triggerSpotTranslationAt(int dropX, int dropY) {
         clearScreenOverlays();
+        dismissSpotResultCard();
+        dismissPermissionPrompt();
+
+        ScreenTranslatorAccessibilityService acc = ScreenTranslatorAccessibilityService.getInstance();
+        if (acc == null) {
+            showAccessibilityPermissionPrompt();
+            return;
+        }
+
+        final List<ScreenTranslatorAccessibilityService.ScreenTextBlock> blocks =
+            acc.captureScreenTextBlocks(this);
+
+        if (blocks.isEmpty()) {
+            showSpotResultCard(
+                "لم يتم العثور على نص مقروء عند موضع العدسة",
+                "قد يكون النص داخل صورة أو عنصر غير نصي. يمكنك تجربة «ترجمة شاشة كاملة» أو لصق النص.",
+                dropX,
+                dropY,
+                true
+            );
+            return;
+        }
+
+        final ScreenTranslatorAccessibilityService.ScreenTextBlock target =
+            ScreenTranslatorAccessibilityService.findClosestBlock(blocks, dropX, dropY);
+
+        if (target == null || TextUtils.isEmpty(target.text)) {
+            triggerFullScreenTranslation();
+            return;
+        }
+
+        showSpotResultCard(target.text, "جاري الترجمة الفورية...", target.bounds.centerX(), target.bounds.bottom, false);
+
+        final String reqSrc = sourceLang;
+        final String reqDst = targetLang;
+        executor.execute(() -> {
+            final String translated = translateSmart(target.text, reqSrc, reqDst);
+            mainHandler.post(() -> {
+                if (!running) return;
+                showSpotResultCard(
+                    target.text,
+                    TextUtils.isEmpty(translated) ? target.text : translated,
+                    target.bounds.centerX(),
+                    target.bounds.bottom,
+                    false
+                );
+            });
+        });
+    }
+
+    private void showSpotResultCard(
+        String original,
+        String translated,
+        int anchorX,
+        int anchorY,
+        boolean emptyWarning
+    ) {
+        dismissSpotResultCard();
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int width = Math.min(dp(300), dm.widthPixels - dp(24));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(16));
+        bg.setColor(Color.parseColor("#F50F172A"));
+        bg.setStroke(dp(1), Color.parseColor(emptyWarning ? "#F59E0B" : "#EF4444"));
+        card.setBackground(bg);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            card.setElevation(dp(14));
+        }
+
+        // Top row
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(Color.parseColor("#94A3B8"));
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        closeBtn.setPadding(dp(6), dp(2), dp(6), dp(2));
+        closeBtn.setOnClickListener(v -> dismissSpotResultCard());
+
+        TextView badge = new TextView(this);
+        badge.setText("🔍 عدسة الترجمة الفورية");
+        badge.setTextColor(Color.parseColor("#FCA5A5"));
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setGravity(Gravity.RIGHT);
+        badge.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        topRow.addView(closeBtn);
+        topRow.addView(badge);
+        card.addView(topRow);
+
+        // Original preview
+        TextView origView = new TextView(this);
+        origView.setText(original);
+        origView.setTextColor(Color.parseColor("#94A3B8"));
+        origView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        origView.setMaxLines(2);
+        origView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams origLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        origLp.topMargin = dp(4);
+        origView.setLayoutParams(origLp);
+        card.addView(origView);
+
+        // Translated text box
+        TextView transView = new TextView(this);
+        transView.setText(translated);
+        transView.setTextColor(Color.WHITE);
+        transView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        transView.setTypeface(null, Typeface.BOLD);
+        transView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable transBg = new GradientDrawable();
+        transBg.setCornerRadius(dp(10));
+        transBg.setColor(Color.parseColor("#020617"));
+        transBg.setStroke(dp(1), Color.parseColor("#164E63"));
+        transView.setBackground(transBg);
+        LinearLayout.LayoutParams transLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        transLp.topMargin = dp(6);
+        transView.setLayoutParams(transLp);
+        card.addView(transView);
+
+        // Actions row: Copy + Translate Full Screen
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        actLp.topMargin = dp(8);
+        actions.setLayoutParams(actLp);
+
+        Button fullScreenBtn = createPillButton("⚡ ترجمة شاشة كاملة", "#0284C7", "#FFFFFF");
+        fullScreenBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f));
+        fullScreenBtn.setOnClickListener(v -> {
+            dismissSpotResultCard();
+            triggerFullScreenTranslation();
+        });
+
+        Button copyBtn = createPillButton("نسخ", "#065F46", "#D1FAE5");
+        copyBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("spot_translation", translated));
+                Toast.makeText(this, "تم نسخ الترجمة", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        actions.addView(fullScreenBtn);
+        actions.addView(spaceView(6));
+        actions.addView(copyBtn);
+        card.addView(actions);
+
+        int x = Math.max(dp(12), Math.min(dm.widthPixels - width - dp(12), anchorX - (width / 2)));
+        int y = Math.max(dp(48), Math.min(dm.heightPixels - dp(220), anchorY + dp(12)));
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+            width,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            getOverlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        );
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.x = x;
+        lp.y = y;
+
+        try {
+            windowManager.addView(card, lp);
+            spotResultCardView = card;
+        } catch (Exception ignored) {}
+    }
+
+    private void dismissSpotResultCard() {
+        if (spotResultCardView != null) {
+            try {
+                if (windowManager != null) windowManager.removeView(spotResultCardView);
+            } catch (Exception ignored) {}
+            spotResultCardView = null;
+        }
+    }
+
+    // =========================================================================
+    // 2. Full-Screen Translation ("زر ترجمة شاشة كاملة")
+    // =========================================================================
+    private void triggerFullScreenTranslation() {
+        clearScreenOverlays();
+        dismissSpotResultCard();
         dismissPermissionPrompt();
 
         ScreenTranslatorAccessibilityService acc = ScreenTranslatorAccessibilityService.getInstance();
@@ -945,10 +1168,7 @@ public class FloatingBallService extends Service {
             return;
         }
 
-        final ScreenTranslatorAccessibilityService.ScreenTextBlock focusedBlock =
-            ScreenTranslatorAccessibilityService.findClosestBlock(blocks, dropX, dropY);
-
-        showScreenBanner("⚡ جاري ترجمة الشاشة (" + blocks.size() + " نص)...");
+        showScreenBanner("⚡ جاري ترجمة الشاشة كاملة (" + blocks.size() + " نص)...");
 
         final String reqSrc = sourceLang;
         final String reqDst = targetLang;
@@ -957,8 +1177,7 @@ public class FloatingBallService extends Service {
             for (ScreenTranslatorAccessibilityService.ScreenTextBlock b : blocks) {
                 String translated = translateSmart(b.text, reqSrc, reqDst);
                 if (!TextUtils.isEmpty(translated) && !translated.equalsIgnoreCase(b.text)) {
-                    boolean isFocused = focusedBlock != null && focusedBlock == b;
-                    translatedBlocks.add(new TranslatedBlock(b.bounds, b.text, translated, isFocused));
+                    translatedBlocks.add(new TranslatedBlock(b.bounds, b.text, translated));
                 }
             }
 
@@ -978,13 +1197,11 @@ public class FloatingBallService extends Service {
         final Rect bounds;
         final String original;
         final String translated;
-        final boolean focused;
 
-        TranslatedBlock(Rect bounds, String original, String translated, boolean focused) {
+        TranslatedBlock(Rect bounds, String original, String translated) {
             this.bounds = bounds;
             this.original = original;
             this.translated = translated;
-            this.focused = focused;
         }
     }
 
@@ -1044,28 +1261,27 @@ public class FloatingBallService extends Service {
 
     private void renderScreenTranslationChips(List<TranslatedBlock> items) {
         clearScreenOverlays();
-        showScreenBanner("✓ تمت ترجمة " + items.size() + " عنصر (" + TARGET_LANGS[currentTargetIndex][1] + ")");
+        showScreenBanner("✓ تمت ترجمة الشاشة كاملة (" + items.size() + " عنصر)");
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int screenW = dm.widthPixels;
         int screenH = dm.heightPixels;
 
-        int maxChips = Math.min(items.size(), 18);
+        int maxChips = Math.min(items.size(), 22);
         for (int i = 0; i < maxChips; i++) {
             final TranslatedBlock item = items.get(i);
             TextView chip = new TextView(this);
             chip.setText(item.translated);
-            chip.setTextColor(Color.parseColor(item.focused ? "#FFFFFF" : "#E0F2FE"));
+            chip.setTextColor(Color.parseColor("#E0F2FE"));
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            chip.setTypeface(null, item.focused ? Typeface.BOLD : Typeface.NORMAL);
             chip.setMaxLines(3);
             chip.setEllipsize(TextUtils.TruncateAt.END);
             chip.setPadding(dp(8), dp(4), dp(8), dp(4));
 
             GradientDrawable chipBg = new GradientDrawable();
             chipBg.setCornerRadius(dp(8));
-            chipBg.setColor(Color.parseColor(item.focused ? "#EE083344" : "#E6020617"));
-            chipBg.setStroke(dp(item.focused ? 2 : 1), Color.parseColor(item.focused ? "#22D3EE" : "#0E7490"));
+            chipBg.setColor(Color.parseColor("#E8020617"));
+            chipBg.setStroke(dp(1), Color.parseColor("#0EA5E9"));
             chip.setBackground(chipBg);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 chip.setElevation(dp(6));
@@ -1133,13 +1349,13 @@ public class FloatingBallService extends Service {
         card.setBackground(bg);
 
         TextView title = new TextView(this);
-        title.setText("🔮 تفعيل ترجمة الشاشة فوق التطبيقات");
+        title.setText("🔍 تفعيل عدسة وترجمة الشاشة فوق التطبيقات");
         title.setTextColor(Color.parseColor("#22D3EE"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         title.setTypeface(null, Typeface.BOLD);
 
         TextView desc = new TextView(this);
-        desc.setText("لترجمة نصوص الشاشة تلقائياً عند تحريك الكرة فوق أي تطبيق، فعّل خدمة «ترجمة وتعلّم — ترجمة الشاشة» من إعدادات إمكانية الوصول.");
+        desc.setText("لتتمكن العدسة 🔍 أو زر «ترجمة شاشة كاملة» من قراءة وترجمة النصوص فوق أي تطبيق أو شاشة رئيسية، فعّل خدمة «ترجمة وتعلّم — ترجمة الشاشة» في إمكانية الوصول.");
         desc.setTextColor(Color.parseColor("#CBD5E1"));
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
@@ -1346,7 +1562,6 @@ public class FloatingBallService extends Service {
             return exact.get(destLang);
         }
 
-        // Token-by-token translation fallback
         String[] words = wholeKey.split(" ");
         StringBuilder out = new StringBuilder();
         int matched = 0;

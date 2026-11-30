@@ -26,7 +26,6 @@ interface SettingsModalProps {
   onClose: () => void;
   appLang: AppLanguage;
   onAppLangChange: (lang: AppLanguage) => void;
-  onResetFloatingBall: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -34,13 +33,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   appLang,
   onAppLangChange,
-  onResetFloatingBall,
 }) => {
   const [speechRate, setSpeechRate] = useState<number>(1.0);
   const [showDirectionNotice, setShowDirectionNotice] = useState<boolean>(false);
   const [confirmingClear, setConfirmingClear] = useState<boolean>(false);
   const [clearedNotice, setClearedNotice] = useState<boolean>(false);
-  const [resetBallNotice, setResetBallNotice] = useState<boolean>(false);
 
   if (!isOpen) return null;
 
@@ -163,36 +160,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Section 3: Floating Ball & Screen Options */}
-        <div className="space-y-3 pt-3 border-t border-slate-800/80">
-          <h4 className="font-bold text-sm text-slate-200 flex items-center gap-2">
-            <Smartphone className="w-4 h-4 text-cyan-400" />
-            <span>{s.ballSectionTitle}</span>
-          </h4>
-
-          <div className="flex items-center justify-between gap-2 p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800 text-xs">
-            <div>
-              <span className="font-bold text-white block">{s.resetBallTitle}</span>
-              <span className="text-slate-400 text-[11px]">{s.resetBallDesc}</span>
-            </div>
-            <button
-              onClick={() => {
-                onResetFloatingBall();
-                setResetBallNotice(true);
-                setTimeout(() => setResetBallNotice(false), 2500);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold transition flex items-center gap-1.5 shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>{s.resetBallBtn}</span>
-            </button>
-          </div>
-          {resetBallNotice && (
-            <p className="text-xs text-emerald-400 font-bold">{s.resetBallDone}</p>
-          )}
-        </div>
-
-        {/* Section 4: Storage & History */}
+        {/* Section 3: Storage & History */}
         <div className="space-y-3 pt-3 border-t border-slate-800/80">
           <h4 className="font-bold text-sm text-slate-200 flex items-center gap-2">
             <Trash2 className="w-4 h-4 text-red-400" />
