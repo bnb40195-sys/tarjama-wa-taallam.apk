@@ -23,7 +23,9 @@ import {
   getExternalBallStatus,
   enableExternalFloatingBall,
   disableExternalFloatingBall,
+  requestExternalScreenPermission,
   subscribeExternalBallChanged,
+  isNativeAndroid,
 } from '../services/systemFloatingBall.ts';
 
 interface HeaderProps {
@@ -62,12 +64,16 @@ export const Header: React.FC<HeaderProps> = ({
   const [installedCount, setInstalledCount] = useState(() => getInstalledPacks().length);
   const [ballMenuOpen, setBallMenuOpen] = useState(false);
   const [externalBallRunning, setExternalBallRunning] = useState(false);
+  const [accessibilityGranted, setAccessibilityGranted] = useState(false);
   const [externalNotice, setExternalNotice] = useState<string | null>(null);
   const ballMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const syncExternal = () => {
-      getExternalBallStatus().then((st) => setExternalBallRunning(st.running));
+      getExternalBallStatus().then((st) => {
+        setExternalBallRunning(st.running);
+        setAccessibilityGranted(st.accessibilityGranted);
+      });
     };
     syncExternal();
     const unsub = subscribeExternalBallChanged(syncExternal);
@@ -104,6 +110,7 @@ export const Header: React.FC<HeaderProps> = ({
   const t = UI_LOCALES[appLang] || UI_LOCALES.ar;
   const isRtl = appLang === 'ar';
   const logoBadgeChar = t.common.appName.slice(0, 1).toUpperCase();
+  const anyBallActive = floatingBallEnabled || externalBallRunning;
 
   return (
     <header className="sticky top-0 z-40 bg-slate-900/90 backdrop-blur-md border-b border-slate-800">
@@ -206,29 +213,54 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </button>
 
-            {/* Floating Ball Toggle with Activate / Deactivate Menu */}
+            {/* Floating Ball Toggle with Clear In-App & External Activation Badge */}
             <div className="relative" ref={ballMenuRef}>
               <button
                 onClick={() => setBallMenuOpen((prev) => !prev)}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
-                  floatingBallEnabled
-                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300 ring-2 ring-cyan-500/20'
+                  anyBallActive
+                    ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-200 ring-2 ring-cyan-500/20'
                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
                 }`}
                 title={t.header.floatingBallTitle}
               >
-                <CircleDot className={`w-3.5 h-3.5 ${floatingBallEnabled ? 'text-cyan-400 animate-spin' : 'text-slate-400'}`} />
+                <CircleDot className={`w-3.5 h-3.5 ${anyBallActive ? 'text-cyan-400 animate-spin' : 'text-slate-400'}`} />
                 <span className="hidden sm:inline">{t.header.floatingBallBtn}</span>
-                <span className={`w-2 h-2 rounded-full ${floatingBallEnabled ? 'bg-emerald-400' : 'bg-slate-500'}`} />
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 ${
+                    externalBallRunning
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
+                      : floatingBallEnabled
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                      : 'bg-slate-900 text-slate-400 border border-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      externalBallRunning
+                        ? 'bg-emerald-400 animate-pulse'
+                        : floatingBallEnabled
+                        ? 'bg-cyan-400'
+                        : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>
+                    {externalBallRunning
+                      ? t.header.externalActiveBadge
+                      : floatingBallEnabled
+                      ? t.header.ballActiveBadge
+                      : t.common.disabled}
+                  </span>
+                </span>
                 <ChevronDown className={`w-3 h-3 transition-transform ${ballMenuOpen ? 'rotate-180' : ''}`} />
               </button>
 
               {ballMenuOpen && (
                 <div
-                  className={`absolute ${isRtl ? 'left-0' : 'right-0'} mt-2 w-64 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-2.5 z-50 animate-in fade-in zoom-in-95 duration-150 space-y-2`}
+                  className={`absolute ${isRtl ? 'left-0' : 'right-0'} mt-2 w-72 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 space-y-2.5`}
                 >
                   <div>
-                    <div className="px-2 py-1 text-[11px] font-bold text-slate-400 border-b border-slate-800 mb-1.5 flex items-center justify-between">
+                    <div className="px-1 py-1 text-[11px] font-bold text-slate-300 border-b border-slate-800 mb-1.5 flex items-center justify-between">
                       <span>{t.header.inAppBallTitle}</span>
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full ${
@@ -283,8 +315,8 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
 
                   {/* Outside-App / Phone Home Screen Floating Overlay */}
-                  <div className="pt-2 border-t border-slate-800">
-                    <div className="px-2 py-1 text-[11px] font-bold text-cyan-300 mb-1.5 flex items-center justify-between">
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="px-1 text-[11px] font-bold text-cyan-300 flex items-center justify-between">
                       <span className="flex items-center gap-1">
                         <Smartphone className="w-3.5 h-3.5 text-cyan-400" />
                         <span>{t.header.externalBallTitle}</span>
@@ -292,7 +324,7 @@ export const Header: React.FC<HeaderProps> = ({
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                           externalBallRunning
-                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                             : 'bg-slate-800 text-slate-400 border border-slate-700'
                         }`}
                       >
@@ -305,6 +337,9 @@ export const Header: React.FC<HeaderProps> = ({
                         onClick={async () => {
                           const res = await enableExternalFloatingBall(appLang, isEffectivelyOffline, appLang);
                           setExternalBallRunning(res.running);
+                          if (typeof res.accessibilityGranted === 'boolean') {
+                            setAccessibilityGranted(res.accessibilityGranted);
+                          }
                           setExternalNotice(res.message);
                         }}
                         className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold transition ${
@@ -334,8 +369,37 @@ export const Header: React.FC<HeaderProps> = ({
                       </button>
                     </div>
 
+                    {/* Accessibility Screen Translation Permission Row (shown on native Android) */}
+                    {isNativeAndroid() && (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                        <span className="text-[10px] font-bold text-slate-300 leading-tight">
+                          {t.header.screenPermLabel}
+                        </span>
+                        {accessibilityGranted ? (
+                          <span className="text-[10px] font-bold text-emerald-300 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 shrink-0">
+                            {t.header.permGrantedBadge}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={async () => {
+                              const res = await requestExternalScreenPermission(appLang);
+                              setAccessibilityGranted(res.granted);
+                              setExternalNotice(res.message);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 shrink-0 transition"
+                          >
+                            {t.header.grantPermBtn}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="px-1 text-[10px] text-slate-400 leading-relaxed">
+                      {t.floatingBall.dragHintBadge}
+                    </p>
+
                     {externalNotice && (
-                      <p className="mt-2 px-2 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-[10px] text-slate-300 leading-relaxed">
+                      <p className="px-2 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-[10px] text-cyan-200 leading-relaxed">
                         {externalNotice}
                       </p>
                     )}

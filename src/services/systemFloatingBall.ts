@@ -9,15 +9,35 @@ import {
 } from './appTranslations.ts';
 
 interface FloatingBallOverlayPlugin {
-  checkOverlayPermission(): Promise<{ granted: boolean; running: boolean }>;
+  checkOverlayPermission(): Promise<{
+    granted: boolean;
+    accessibilityGranted?: boolean;
+    running: boolean;
+  }>;
   requestOverlayPermission(): Promise<{ granted: boolean }>;
-  startOverlay(options?: { targetLang?: string }): Promise<{
+  checkAccessibilityPermission(): Promise<{ granted: boolean }>;
+  requestAccessibilityPermission(): Promise<{ granted: boolean }>;
+  startOverlay(options?: {
+    targetLang?: string;
+    sourceLang?: string;
+    forceOffline?: boolean;
+  }): Promise<{
     started: boolean;
     needsPermission: boolean;
     running: boolean;
+    accessibilityGranted?: boolean;
   }>;
+  updateConfig(options?: {
+    targetLang?: string;
+    sourceLang?: string;
+    forceOffline?: boolean;
+  }): Promise<{ updated: boolean; running: boolean }>;
   stopOverlay(): Promise<{ stopped: boolean; running: boolean }>;
-  getStatus(): Promise<{ permissionGranted: boolean; running: boolean }>;
+  getStatus(): Promise<{
+    permissionGranted: boolean;
+    accessibilityGranted?: boolean;
+    running: boolean;
+  }>;
 }
 
 const FloatingBallOverlay = registerPlugin<FloatingBallOverlayPlugin>('FloatingBallOverlay');
@@ -28,12 +48,14 @@ export interface ExternalBallStatus {
   mode: ExternalBallMode;
   running: boolean;
   permissionGranted: boolean;
+  accessibilityGranted: boolean;
 }
 
 export interface ExternalBallActionResult {
   success: boolean;
   mode: ExternalBallMode;
   running: boolean;
+  accessibilityGranted?: boolean;
   message: string;
 }
 
@@ -68,9 +90,15 @@ export async function getExternalBallStatus(): Promise<ExternalBallStatus> {
         mode: 'android',
         running: Boolean(status.running),
         permissionGranted: Boolean(status.permissionGranted),
+        accessibilityGranted: Boolean(status.accessibilityGranted),
       };
     } catch {
-      return { mode: 'android', running: false, permissionGranted: false };
+      return {
+        mode: 'android',
+        running: false,
+        permissionGranted: false,
+        accessibilityGranted: false,
+      };
     }
   }
 
@@ -79,6 +107,7 @@ export async function getExternalBallStatus(): Promise<ExternalBallStatus> {
       mode: 'pip',
       running: Boolean(activePipWindow && !activePipWindow.closed),
       permissionGranted: true,
+      accessibilityGranted: true,
     };
   }
 
@@ -86,13 +115,61 @@ export async function getExternalBallStatus(): Promise<ExternalBallStatus> {
     mode: 'unsupported',
     running: false,
     permissionGranted: false,
+    accessibilityGranted: false,
   };
+}
+
+export async function requestExternalScreenPermission(
+  appLang: AppLanguage = getStoredAppLanguage()
+): Promise<{ granted: boolean; message: string }> {
+  const isAr = appLang === 'ar';
+  if (!isNativeAndroid()) {
+    return {
+      granted: true,
+      message: isAr
+        ? 'ترجمة الشاشة عند تحريك الكرة جاهزة داخل التطبيق.'
+        : 'Drag-to-translate screen is ready inside the app.',
+    };
+  }
+  try {
+    const res = await FloatingBallOverlay.requestAccessibilityPermission();
+    emitExternalBallChanged();
+    return {
+      granted: Boolean(res.granted),
+      message: res.granted
+        ? isAr
+          ? 'تم تفعيل إذن قراءة وترجمة الشاشة بنجاح! حرّك الكرة فوق أي تطبيق لترجمته فوراً.'
+          : 'Screen translation permission enabled! Drag the ball over any app to translate it.'
+        : isAr
+        ? 'فعّل «ترجمة وتعلّم — ترجمة الشاشة» من قائمة إمكانية الوصول لترجمة الشاشة عند تحريك الكرة.'
+        : 'Enable "Tarjama & Learn — Screen Translation" in Accessibility settings for drag-to-translate.',
+    };
+  } catch {
+    return {
+      granted: false,
+      message: isAr ? 'تعذر فتح إعدادات إمكانية الوصول.' : 'Could not open Accessibility settings.',
+    };
+  }
+}
+
+export async function syncExternalBallConfig(
+  targetLang: string,
+  forceOffline: boolean,
+  sourceLang = 'auto'
+): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await FloatingBallOverlay.updateConfig({ targetLang, sourceLang, forceOffline });
+  } catch {
+    // Service may not be running
+  }
 }
 
 export async function enableExternalFloatingBall(
   targetLang = 'ar',
   forceOffline = false,
-  appLang: AppLanguage = getStoredAppLanguage()
+  appLang: AppLanguage = getStoredAppLanguage(),
+  sourceLang = 'auto'
 ): Promise<ExternalBallActionResult> {
   const isAr = appLang === 'ar';
   if (isNativeAndroid()) {
@@ -106,6 +183,7 @@ export async function enableExternalFloatingBall(
             success: false,
             mode: 'android',
             running: false,
+            accessibilityGranted: Boolean(perm.accessibilityGranted),
             message: isAr
               ? 'يرجى السماح بصلاحية «الظهور فوق التطبيقات الأخرى» لتشغيل الكرة على الشاشة الرئيسية وباقي التطبيقات.'
               : 'Please allow "Display over other apps" permission to run the floating ball on the home screen.',
@@ -113,16 +191,26 @@ export async function enableExternalFloatingBall(
         }
       }
 
-      const res = await FloatingBallOverlay.startOverlay({ targetLang });
+      const res = await FloatingBallOverlay.startOverlay({
+        targetLang,
+        sourceLang,
+        forceOffline,
+      });
       emitExternalBallChanged();
+      const accGranted = Boolean(res.accessibilityGranted);
       return {
         success: Boolean(res.started),
         mode: 'android',
         running: Boolean(res.running),
+        accessibilityGranted: accGranted,
         message: res.started
-          ? isAr
-            ? 'تم تشغيل الكرة العائمة خارج التطبيق! يمكنك الآن الخروج إلى الشاشة الرئيسية أو أي تطبيق آخر.'
-            : 'Floating ball started outside the app! You can now switch to your home screen or any app.'
+          ? accGranted
+            ? isAr
+              ? 'تم تشغيل الكرة العائمة خارج التطبيق! حرّك الكرة وأفلتها لترجمة الشاشة، أو انقر عليها لفتح لوحة الترجمة.'
+              : 'Floating ball started outside the app! Drag & release to translate the screen, or tap when still to open the panel.'
+            : isAr
+            ? 'تم تشغيل الكرة العائمة! لتفعيل ترجمة الشاشة عند تحريك الكرة فوق التطبيقات، فعّل إذن «إمكانية الوصول».'
+            : 'Floating ball started! Enable Accessibility permission so dragging the ball translates other apps.'
           : isAr
           ? 'تعذر تشغيل الكرة العائمة خارج التطبيق.'
           : 'Could not start the floating ball outside the app.',

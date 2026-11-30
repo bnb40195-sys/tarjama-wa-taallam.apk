@@ -25,6 +25,7 @@ import {
   UI_LOCALES,
 } from './services/appTranslations.ts';
 import { I18nProvider } from './services/i18nContext.tsx';
+import { syncExternalBallConfig } from './services/systemFloatingBall.ts';
 import { WifiOff } from 'lucide-react';
 
 export default function App() {
@@ -59,6 +60,10 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    syncExternalBallConfig(appLang, isOffline);
+  }, [appLang, isOffline]);
 
   const handleToggleMode = (newMode: AppNetworkMode) => {
     setNetworkMode(newMode);

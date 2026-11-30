@@ -80,6 +80,11 @@ export interface UiTranslations {
     externalBallTitle: string;
     running: string;
     stopped: string;
+    ballActiveBadge: string;
+    externalActiveBadge: string;
+    screenPermLabel: string;
+    grantPermBtn: string;
+    permGrantedBadge: string;
     historyTitle: string;
     helpTitle: string;
     settingsTitle: string;
@@ -450,5 +455,9 @@ export interface UiTranslations {
     translating: string;
     tryFullSim: string;
     hideBall: string;
+    dragHintBadge: string;
+    screenTranslatedChip: string;
+    screenPermBtn: string;
+    translateScreenBtn: string;
   };
 }

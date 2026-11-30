@@ -4,4 +4,6 @@
     <string name="title_activity_main">ترجمة وتعلم</string>
     <string name="package_name">com.tarjama.learn</string>
     <string name="custom_url_scheme">com.tarjama.learn</string>
+    <string name="accessibility_service_label">ترجمة وتعلّم — ترجمة الشاشة</string>
+    <string name="accessibility_service_description">يمكّن كرة الترجمة العائمة من قراءة النصوص الظاهرة على الشاشة وترجمتها فوق التطبيقات الأخرى عند تحريك الكرة.</string>
 </resources>

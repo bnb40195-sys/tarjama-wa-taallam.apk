@@ -19,6 +19,7 @@ public class FloatingBallPlugin extends Plugin {
     public void checkOverlayPermission(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("granted", canDrawOverlays());
+        ret.put("accessibilityGranted", isAccessibilityGranted());
         ret.put("running", FloatingBallService.isRunning());
         call.resolve(ret);
     }
@@ -56,20 +57,56 @@ public class FloatingBallPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void checkAccessibilityPermission(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", isAccessibilityGranted());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestAccessibilityPermission(PluginCall call) {
+        if (isAccessibilityGranted()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        startActivityForResult(call, intent, "handleAccessibilityPermissionResult");
+    }
+
+    @ActivityCallback
+    private void handleAccessibilityPermissionResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", isAccessibilityGranted());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void startOverlay(PluginCall call) {
         if (!canDrawOverlays()) {
             JSObject ret = new JSObject();
             ret.put("started", false);
             ret.put("needsPermission", true);
             ret.put("running", false);
+            ret.put("accessibilityGranted", isAccessibilityGranted());
             call.resolve(ret);
             return;
         }
 
         String targetLang = call.getString("targetLang", "ar");
+        String sourceLang = call.getString("sourceLang", "auto");
+        boolean forceOffline = call.getBoolean("forceOffline", false);
+
         Intent serviceIntent = new Intent(getContext(), FloatingBallService.class);
         serviceIntent.setAction(FloatingBallService.ACTION_START);
         serviceIntent.putExtra(FloatingBallService.EXTRA_TARGET_LANG, targetLang);
+        serviceIntent.putExtra(FloatingBallService.EXTRA_SOURCE_LANG, sourceLang);
+        serviceIntent.putExtra(FloatingBallService.EXTRA_FORCE_OFFLINE, forceOffline);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getContext().startForegroundService(serviceIntent);
@@ -80,6 +117,34 @@ public class FloatingBallPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("started", true);
         ret.put("needsPermission", false);
+        ret.put("running", true);
+        ret.put("accessibilityGranted", isAccessibilityGranted());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateConfig(PluginCall call) {
+        if (!FloatingBallService.isRunning()) {
+            JSObject ret = new JSObject();
+            ret.put("updated", false);
+            ret.put("running", false);
+            call.resolve(ret);
+            return;
+        }
+
+        String targetLang = call.getString("targetLang", "ar");
+        String sourceLang = call.getString("sourceLang", "auto");
+        boolean forceOffline = call.getBoolean("forceOffline", false);
+
+        Intent serviceIntent = new Intent(getContext(), FloatingBallService.class);
+        serviceIntent.setAction(FloatingBallService.ACTION_UPDATE_CONFIG);
+        serviceIntent.putExtra(FloatingBallService.EXTRA_TARGET_LANG, targetLang);
+        serviceIntent.putExtra(FloatingBallService.EXTRA_SOURCE_LANG, sourceLang);
+        serviceIntent.putExtra(FloatingBallService.EXTRA_FORCE_OFFLINE, forceOffline);
+        getContext().startService(serviceIntent);
+
+        JSObject ret = new JSObject();
+        ret.put("updated", true);
         ret.put("running", true);
         call.resolve(ret);
     }
@@ -100,6 +165,7 @@ public class FloatingBallPlugin extends Plugin {
     public void getStatus(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("permissionGranted", canDrawOverlays());
+        ret.put("accessibilityGranted", isAccessibilityGranted());
         ret.put("running", FloatingBallService.isRunning());
         call.resolve(ret);
     }
@@ -109,5 +175,10 @@ public class FloatingBallPlugin extends Plugin {
             return Settings.canDrawOverlays(getContext());
         }
         return true;
+    }
+
+    private boolean isAccessibilityGranted() {
+        return ScreenTranslatorAccessibilityService.isReady() ||
+            ScreenTranslatorAccessibilityService.isAccessibilitySettingEnabled(getContext());
     }
 }

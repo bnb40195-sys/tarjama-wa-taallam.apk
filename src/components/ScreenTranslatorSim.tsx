@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Send,
   PowerOff,
+  ShieldCheck,
 } from 'lucide-react';
 import { executeTranslation, speakText } from '../services/translatorService.ts';
 import { translateOffline } from '../services/offlineEngine.ts';
@@ -23,7 +24,9 @@ import {
   getExternalBallStatus,
   enableExternalFloatingBall,
   disableExternalFloatingBall,
+  requestExternalScreenPermission,
   subscribeExternalBallChanged,
+  isNativeAndroid,
 } from '../services/systemFloatingBall.ts';
 import { useI18n } from '../services/i18nContext.tsx';
 
@@ -50,18 +53,25 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
   const [ballMoved, setBallMoved] = useState(false);
   const [customMsg, setCustomMsg] = useState('');
   const [externalBallRunning, setExternalBallRunning] = useState(false);
+  const [accessibilityGranted, setAccessibilityGranted] = useState(false);
   const [externalNotice, setExternalNotice] = useState<string | null>(null);
 
   React.useEffect(() => {
     const syncStatus = () => {
-      getExternalBallStatus().then((st) => setExternalBallRunning(st.running));
+      getExternalBallStatus().then((st) => {
+        setExternalBallRunning(st.running);
+        setAccessibilityGranted(st.accessibilityGranted);
+      });
     };
+    const handleSimTranslate = () => setIsScreenTranslated(true);
     syncStatus();
     const unsub = subscribeExternalBallChanged(syncStatus);
     window.addEventListener('focus', syncStatus);
+    window.addEventListener('tarjuman-sim-translate-screen', handleSimTranslate);
     return () => {
       unsub();
       window.removeEventListener('focus', syncStatus);
+      window.removeEventListener('tarjuman-sim-translate-screen', handleSimTranslate);
     };
   }, []);
 
@@ -169,6 +179,10 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
   const handlePointerUpBall = (e: React.PointerEvent<HTMLDivElement>) => {
     setIsDraggingBall(false);
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
+    if (ballMoved) {
+      setBallMenuOpen(false);
+      setIsScreenTranslated(true);
+    }
   };
 
   // Add custom message to chat (translates to active app language)
@@ -239,19 +253,41 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                   ? await disableExternalFloatingBall(appLang)
                   : await enableExternalFloatingBall(appLang, forceOffline, appLang);
                 setExternalBallRunning(res.running);
+                if (typeof res.accessibilityGranted === 'boolean') {
+                  setAccessibilityGranted(res.accessibilityGranted);
+                }
                 setExternalNotice(res.message);
               }}
               className={`px-4 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-2 shadow-lg transition border ${
                 externalBallRunning
-                  ? 'bg-rose-600/20 border-rose-500/50 text-rose-200 hover:bg-rose-600/30'
+                  ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-200 hover:bg-rose-600/20 hover:border-rose-500/40 hover:text-rose-200'
                   : 'bg-slate-800 hover:bg-slate-700 border-cyan-500/40 text-cyan-300'
               }`}
             >
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  externalBallRunning ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                }`}
+              />
               <Smartphone className="w-4 h-4" />
               <span>
                 {externalBallRunning ? s.stopExternalBall : s.startExternalBall}
               </span>
             </button>
+
+            {isNativeAndroid() && !accessibilityGranted && (
+              <button
+                onClick={async () => {
+                  const res = await requestExternalScreenPermission(appLang);
+                  setAccessibilityGranted(res.granted);
+                  setExternalNotice(res.message);
+                }}
+                className="px-3.5 py-2.5 rounded-2xl font-bold text-xs flex items-center gap-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/45 text-amber-200 shadow-lg transition"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-300" />
+                <span>{t.header.screenPermLabel}</span>
+              </button>
+            )}
 
             <button
               onClick={() => setIsScreenTranslated((prev) => !prev)}
@@ -267,8 +303,39 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
           </div>
         </div>
 
+        {/* External Ball Activation & Permission Badges */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px]">
+          <span
+            className={`px-2.5 py-1 rounded-xl border font-bold flex items-center gap-1.5 ${
+              externalBallRunning
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-950/80 border-slate-800 text-slate-400'
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${externalBallRunning ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+            <span>{t.header.externalBallTitle}: {externalBallRunning ? t.header.running : t.header.stopped}</span>
+          </span>
+
+          {isNativeAndroid() && (
+            <span
+              className={`px-2.5 py-1 rounded-xl border font-bold flex items-center gap-1.5 ${
+                accessibilityGranted
+                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>
+                {t.header.screenPermLabel}: {accessibilityGranted ? t.header.permGrantedBadge : t.header.grantPermBtn}
+              </span>
+            </span>
+          )}
+
+          <span className="text-slate-400 px-2">{t.floatingBall.dragHintBadge}</span>
+        </div>
+
         {externalNotice && (
-          <div className="mt-4 p-3 rounded-2xl bg-slate-950/90 border border-cyan-500/30 text-xs text-cyan-200 flex items-center justify-between gap-2">
+          <div className="mt-3 p-3 rounded-2xl bg-slate-950/90 border border-cyan-500/30 text-xs text-cyan-200 flex items-center justify-between gap-2">
             <span>{externalNotice}</span>
             <button
               onClick={() => setExternalNotice(null)}
