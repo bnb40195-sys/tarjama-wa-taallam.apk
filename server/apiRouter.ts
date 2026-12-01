@@ -8,6 +8,7 @@ import {
   translateSubtitlesWithGemini,
   generateSubtitlesForVideoUrl,
   transcribeAndTranslateVideoWithGemini,
+  transcribeAndTranslateAudioChunkWithGemini,
   translateBatchWithGemini,
 } from './geminiService.ts';
 import { translateOffline } from '../src/services/offlineEngine.ts';
@@ -219,6 +220,29 @@ apiRouter.post('/translate-video-file', async (req, res) => {
     console.error('Video file auto-translation error:', err);
     return res.status(500).json({
       error: 'تعذر التحليل التلقائي لصوت الفيديو',
+      message: err?.message,
+    });
+  }
+});
+
+// Live audio chunk transcription & word-by-word translation for playing videos
+apiRouter.post('/transcribe-audio-chunk', async (req, res) => {
+  try {
+    const { audioBase64, mimeType = 'audio/webm', targetLang = 'ar' } = req.body;
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      return res.status(400).json({ error: 'بيانات الصوت مطلوبة' });
+    }
+
+    const result = await transcribeAndTranslateAudioChunkWithGemini(
+      audioBase64,
+      mimeType,
+      targetLang
+    );
+    return res.json(result);
+  } catch (err: any) {
+    console.error('Live audio chunk transcription error:', err);
+    return res.status(500).json({
+      error: 'تعذر تحويل الصوت المباشر إلى نص',
       message: err?.message,
     });
   }

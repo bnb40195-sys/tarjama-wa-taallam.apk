@@ -5,7 +5,6 @@ import {
   Smartphone,
   WifiOff,
   Camera,
-  Tv,
   Languages,
   BookOpen,
   CheckCircle2,
@@ -37,12 +36,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({
 
   const guideMeta: Array<{
     icon: React.ReactNode;
-    actionTab: 'screen' | 'packs' | 'camera' | 'video' | 'grammar' | 'appsFiles';
+    actionTab: 'screen' | 'packs' | 'camera' | 'grammar' | 'appsFiles';
   }> = [
     { icon: <Smartphone className="w-5 h-5 text-cyan-400" />, actionTab: 'screen' },
     { icon: <WifiOff className="w-5 h-5 text-amber-400" />, actionTab: 'packs' },
     { icon: <Camera className="w-5 h-5 text-blue-400" />, actionTab: 'camera' },
-    { icon: <Tv className="w-5 h-5 text-indigo-400" />, actionTab: 'video' },
     { icon: <BookOpen className="w-5 h-5 text-emerald-400" />, actionTab: 'grammar' },
     { icon: <Languages className="w-5 h-5 text-cyan-400" />, actionTab: 'appsFiles' },
   ];
@@ -72,19 +70,22 @@ export const HelpModal: React.FC<HelpModalProps> = ({
 
         {/* Feature Guides */}
         <div className="space-y-4">
-          {h.guides.map((guide, idx) => {
-            const meta = guideMeta[idx] || guideMeta[0];
-            return (
-              <div
-                key={idx}
-                className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3"
-              >
-                <div className="flex items-center gap-2 font-bold text-sm text-white">
-                  <span className="p-1.5 rounded-xl bg-slate-900 border border-slate-800">
-                    {meta.icon}
-                  </span>
-                  <span>{guide.title}</span>
-                </div>
+          {h.guides
+            .filter((_, idx) => idx !== 3)
+            .map((guide, displayIdx) => {
+              const meta = guideMeta[displayIdx] || guideMeta[0];
+              const cleanTitle = `${displayIdx + 1}. ${guide.title.replace(/^\d+\.\s*/, '')}`;
+              return (
+                <div
+                  key={displayIdx}
+                  className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3"
+                >
+                  <div className="flex items-center gap-2 font-bold text-sm text-white">
+                    <span className="p-1.5 rounded-xl bg-slate-900 border border-slate-800">
+                      {meta.icon}
+                    </span>
+                    <span>{cleanTitle}</span>
+                  </div>
 
                 <ul className="space-y-2 text-xs text-slate-300 leading-relaxed ps-2">
                   {guide.steps.map((step, sIdx) => (

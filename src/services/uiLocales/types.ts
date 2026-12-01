@@ -241,6 +241,17 @@ export interface UiTranslations {
     clearTextBtn: string;
     showTextToggle: string;
     textColorLabel: string;
+    liveAudioToggle: string;
+    liveAudioActiveLabel: string;
+    liveAudioPausedLabel: string;
+    videoAudioLangLabel: string;
+    wordBreakdownLabel: string;
+    capturingVideoAudio: string;
+    ccAutoLabel: string;
+    ccStyleYoutube: string;
+    ccStyleCinema: string;
+    fullscreenBtn: string;
+    exitFullscreenBtn: string;
   };
 
   screenTab: {

@@ -18,7 +18,6 @@ import { AppLanguage, UI_LOCALES } from '../services/appTranslations.ts';
 export type AppTab =
   | 'text'
   | 'camera'
-  | 'video'
   | 'screen'
   | 'grammar'
   | 'vocab'
@@ -208,18 +207,6 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <span>📸</span>
             <span>{t.header.tabs.camera}</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('video')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition whitespace-nowrap ${
-              activeTab === 'video'
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-            }`}
-          >
-            <span>🎬</span>
-            <span>{t.header.tabs.video}</span>
           </button>
 
           <button

@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { AppTab, Header } from './components/Header.tsx';
 import { TextTranslator } from './components/TextTranslator.tsx';
 import { CameraTranslator } from './components/CameraTranslator.tsx';
-import { VideoTranslator } from './components/VideoTranslator.tsx';
 import { ScreenTranslatorSim } from './components/ScreenTranslatorSim.tsx';
 import { GrammarHub } from './components/GrammarHub.tsx';
 import { VocabLexiconHub } from './components/VocabLexiconHub.tsx';
@@ -114,10 +113,6 @@ export default function App() {
 
           {activeTab === 'camera' && (
             <CameraTranslator forceOffline={isOffline} />
-          )}
-
-          {activeTab === 'video' && (
-            <VideoTranslator forceOffline={isOffline} />
           )}
 
           {activeTab === 'screen' && (

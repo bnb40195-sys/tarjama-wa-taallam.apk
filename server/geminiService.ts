@@ -541,21 +541,237 @@ Return ONLY a valid JSON array matching this format:
     });
 }
 
+export interface LiveAudioChunkResult {
+  originalText: string;
+  translatedText: string;
+  detectedLanguage?: string;
+  wordDetails?: Array<{
+    word: string;
+    partOfSpeech?: string;
+    meaning: string;
+  }>;
+}
+
+export async function transcribeAndTranslateAudioChunkWithGemini(
+  audioBase64: string,
+  mimeType: string = 'audio/webm',
+  targetLang: string = 'ar'
+): Promise<LiveAudioChunkResult> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server');
+  }
+
+  let cleanBase64 = audioBase64;
+  let resolvedMime = (mimeType || 'audio/webm').split(';')[0].trim();
+
+  const dataUriMatch = audioBase64.match(/^data:([^;]+);base64,(.*)$/s);
+  if (dataUriMatch) {
+    resolvedMime = dataUriMatch[1].split(';')[0].trim();
+    cleanBase64 = dataUriMatch[2];
+  } else {
+    cleanBase64 = audioBase64.replace(/^data:[^;]+;[^,]+,/, '');
+  }
+
+  if (!resolvedMime.startsWith('audio/') && !resolvedMime.startsWith('video/')) {
+    resolvedMime = 'audio/webm';
+  }
+
+  const audioPart = {
+    inlineData: {
+      mimeType: resolvedMime,
+      data: cleanBase64.trim(),
+    },
+  };
+
+  const ai = getAI();
+  const transcribePromise = ai.models.generateContent({
+    model: 'gemini-3.5-transcribe',
+    contents: {
+      parts: [
+        audioPart,
+        {
+          text: 'Transcribe the exact spoken words in this short audio clip verbatim in the spoken language. If there is no clear speech (only silence or background music/noise), reply with an empty string only.',
+        },
+      ],
+    },
+  });
+
+  const timeoutPromise = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error('Audio chunk transcription timeout')), 12000)
+  );
+
+  const response: any = await Promise.race([transcribePromise, timeoutPromise]);
+  const rawTranscript = (response?.text || '')
+    .replace(/^(no speech|silence|music|\[\s*silence\s*\]|\[\s*music\s*\])$/i, '')
+    .trim();
+
+  if (!rawTranscript || rawTranscript.length < 2) {
+    return {
+      originalText: '',
+      translatedText: '',
+      wordDetails: [],
+    };
+  }
+
+  const translated = await translateTextWithGemini(rawTranscript, 'auto', targetLang, true);
+  return {
+    originalText: rawTranscript,
+    translatedText: translated.translatedText || rawTranscript,
+    detectedLanguage: translated.detectedLanguage,
+    wordDetails: translated.wordDetails || [],
+  };
+}
+
+function extractYouTubeId(url: string): string | null {
+  const match = url.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|shorts\/|watch\?v=|watch\?.+&v=))([\w-]{11})/
+  );
+  return match ? match[1] : null;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function tryFetchYouTubeCaptions(
+  ytId: string
+): Promise<{ title?: string; cues: Array<{ id: string; start: number; end: number; text: string }> }> {
+  let title: string | undefined;
+
+  try {
+    const oembedRes = await fetch(
+      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(ytId)}&format=json`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    if (oembedRes.ok) {
+      const meta: any = await oembedRes.json();
+      if (typeof meta?.title === 'string' && meta.title.trim()) {
+        title = meta.title.trim();
+      }
+    }
+  } catch {
+    // Ignore oEmbed failure
+  }
+
+  try {
+    const watchRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(ytId)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+
+    if (!watchRes.ok) return { title, cues: [] };
+    const html = await watchRes.text();
+
+    if (!title) {
+      const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+      if (titleMatch?.[1]) {
+        title = decodeHtmlEntities(titleMatch[1].replace(/\s*-\s*YouTube\s*$/i, ''));
+      }
+    }
+
+    const tracksMatch = html.match(/"captionTracks":(\[[\s\S]*?\])/);
+    if (!tracksMatch?.[1]) return { title, cues: [] };
+
+    const tracks: any[] = JSON.parse(tracksMatch[1]);
+    if (!Array.isArray(tracks) || tracks.length === 0) return { title, cues: [] };
+
+    const preferredTrack =
+      tracks.find((tr) => tr?.languageCode === 'en' && tr?.kind !== 'asr') ||
+      tracks.find((tr) => tr?.languageCode === 'en') ||
+      tracks.find((tr) => tr?.kind !== 'asr') ||
+      tracks[0];
+
+    const baseUrl = preferredTrack?.baseUrl;
+    if (!baseUrl || typeof baseUrl !== 'string') return { title, cues: [] };
+
+    const jsonUrl = baseUrl.includes('fmt=') ? baseUrl : `${baseUrl}&fmt=json3`;
+    const capRes = await fetch(jsonUrl, { signal: AbortSignal.timeout(5000) });
+    if (!capRes.ok) return { title, cues: [] };
+
+    const rawBody = await capRes.text();
+    const rawCues: Array<{ id: string; start: number; end: number; text: string }> = [];
+
+    if (rawBody.trim().startsWith('{')) {
+      const parsedJson = JSON.parse(rawBody);
+      const events = Array.isArray(parsedJson?.events) ? parsedJson.events : [];
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (!Array.isArray(ev?.segs) || typeof ev?.tStartMs !== 'number') continue;
+        const text = decodeHtmlEntities(
+          ev.segs.map((s: any) => String(s?.utf8 || '')).join(' ')
+        );
+        if (!text) continue;
+        const start = Math.max(0, ev.tStartMs / 1000);
+        const durSec = typeof ev.dDurationMs === 'number' && ev.dDurationMs > 300 ? ev.dDurationMs / 1000 : 3.2;
+        rawCues.push({
+          id: `yt-${rawCues.length + 1}`,
+          start: Number(start.toFixed(2)),
+          end: Number((start + durSec).toFixed(2)),
+          text,
+        });
+      }
+    } else {
+      const xmlMatches = rawBody.matchAll(/<text\s+start="([\d.]+)"(?:\s+dur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/g);
+      for (const m of xmlMatches) {
+        const start = Math.max(0, parseFloat(m[1]) || 0);
+        const dur = Math.max(1.2, parseFloat(m[2]) || 3.2);
+        const text = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, ' '));
+        if (!text) continue;
+        rawCues.push({
+          id: `yt-${rawCues.length + 1}`,
+          start: Number(start.toFixed(2)),
+          end: Number((start + dur).toFixed(2)),
+          text,
+        });
+      }
+    }
+
+    return { title, cues: rawCues.slice(0, 60) };
+  } catch {
+    return { title, cues: [] };
+  }
+}
+
 export async function generateSubtitlesForVideoUrl(
   videoUrl: string,
   titleHint: string = '',
   targetLang: string = 'ar'
 ): Promise<SubtitleCue[]> {
+  let resolvedHint = titleHint;
+  const ytId = extractYouTubeId(videoUrl);
+
+  if (ytId) {
+    const ytData = await tryFetchYouTubeCaptions(ytId);
+    if (ytData.title && (!resolvedHint || resolvedHint.startsWith('YouTube Video'))) {
+      resolvedHint = ytData.title;
+    }
+    if (ytData.cues.length > 0) {
+      return translateSubtitlesWithGemini(ytData.cues.slice(0, 45), targetLang);
+    }
+  }
+
   const apiKey = process.env.GEMINI_API_KEY;
   if (apiKey) {
     try {
       const prompt = `You are an AI video subtitler and translator.
 A user provided this video link or title:
 URL: "${videoUrl}"
-Title/Hint: "${titleHint}"
+Title/Hint: "${resolvedHint}"
 
-Generate realistic, synchronized multi-line subtitles (cues) suitable for this video clip or episode (e.g. from 0 seconds to 35 seconds, spanning 5 to 8 dialogue lines).
-Provide both the original spoken language dialogue and its accurate, natural translation into ${targetLang}.
+Generate realistic, synchronized multi-line written captions (cues) suitable for this video clip or episode (from 0 seconds to 40 seconds, spanning 6 to 9 natural dialogue lines).
+Provide both the original spoken language dialogue and its accurate, natural written subtitle translation into ${targetLang}.
 
 Return ONLY a valid JSON array matching this format:
 [
@@ -589,8 +805,8 @@ Return ONLY a valid JSON array matching this format:
 
   const baseLines = [
     { id: 'c-auto-1', start: 1.0, end: 5.0, text: 'Welcome to this video stream.' },
-    { id: 'c-auto-2', start: 5.5, end: 10.5, text: 'Automatic subtitle translation is now active.' },
-    { id: 'c-auto-3', start: 11.0, end: 16.0, text: 'You can switch languages or enable live voice dubbing anytime.' },
+    { id: 'c-auto-2', start: 5.5, end: 10.5, text: 'Automatic written captions are now active.' },
+    { id: 'c-auto-3', start: 11.0, end: 16.0, text: 'You can toggle CC captions or switch languages anytime.' },
   ];
 
   return translateSubtitlesWithGemini(baseLines, targetLang);
