@@ -12,10 +12,12 @@ import {
   ShieldCheck,
   Sparkles,
   Scan,
+  Globe,
+  WifiOff,
 } from 'lucide-react';
 import { executeTranslation, speakText } from '../services/translatorService.ts';
 import { AVAILABLE_PACKS } from '../services/offlineData.ts';
-import { isPackDownloaded } from '../services/offlineEngine.ts';
+import { isPackDownloaded, AppNetworkMode } from '../services/offlineEngine.ts';
 import {
   getExternalBallStatus,
   enableExternalFloatingBall,
@@ -29,6 +31,7 @@ import { useI18n } from '../services/i18nContext.tsx';
 
 interface FloatingBallProps {
   forceOffline: boolean;
+  onToggleMode?: (mode: AppNetworkMode) => void;
   onNavigateToSimulator: () => void;
   onClose: () => void;
 }
@@ -36,9 +39,12 @@ interface FloatingBallProps {
 interface DragScreenResult {
   originalText: string;
   translatedText: string;
+  effectiveTarget: string;
   loading: boolean;
   x: number;
   y: number;
+  clientX: number;
+  clientY: number;
 }
 
 interface FullScreenChip {
@@ -52,9 +58,25 @@ interface FullScreenChip {
 
 export const FloatingBall: React.FC<FloatingBallProps> = ({
   forceOffline,
+  onToggleMode,
   onNavigateToSimulator,
   onClose,
 }) => {
+  const [localOffline, setLocalOffline] = useState(forceOffline);
+  useEffect(() => {
+    setLocalOffline(forceOffline);
+  }, [forceOffline]);
+
+  const effectiveOffline = onToggleMode ? forceOffline : localOffline;
+
+  const toggleBallMode = () => {
+    const nextOffline = !effectiveOffline;
+    setLocalOffline(nextOffline);
+    if (onToggleMode) {
+      onToggleMode(nextOffline ? 'offline' : 'online');
+    }
+    return nextOffline;
+  };
   const { appLang, t, isRtl, getLangName } = useI18n();
   const fb = t.floatingBall;
 
@@ -102,9 +124,18 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
 
   useEffect(() => {
     if (externalRunning) {
-      syncExternalBallConfig(targetLang, forceOffline, sourceLang);
+      syncExternalBallConfig(targetLang, effectiveOffline, sourceLang);
     }
-  }, [externalRunning, targetLang, sourceLang, forceOffline]);
+  }, [externalRunning, targetLang, sourceLang, effectiveOffline]);
+
+  const resolveEffectiveTarget = (text: string, src: string, dst: string) => {
+    if (src !== 'auto') return dst;
+    const hasAr = /[\u0600-\u06FF]/.test(text);
+    const hasLatin = /[a-zA-Z]/.test(text);
+    if (hasAr && !hasLatin && dst === 'ar') return 'en';
+    if (!hasAr && hasLatin && dst === 'en') return 'ar';
+    return dst;
+  };
 
   const extractReadableTextAtPoint = (clientX: number, clientY: number): string => {
     if (typeof document === 'undefined') return '';
@@ -135,6 +166,67 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     return fallbackText.slice(0, 220).trim();
   };
 
+  const translateSpotText = async (
+    extracted: string,
+    dropPos: { x: number; y: number },
+    clientX: number,
+    clientY: number,
+    offlineOverride?: boolean
+  ) => {
+    const useOffline = typeof offlineOverride === 'boolean' ? offlineOverride : effectiveOffline;
+    const effTarget = resolveEffectiveTarget(extracted, sourceLang, targetLang);
+
+    setDragResult({
+      originalText: extracted,
+      translatedText: '',
+      effectiveTarget: effTarget,
+      loading: true,
+      x: dropPos.x,
+      y: dropPos.y,
+      clientX,
+      clientY,
+    });
+
+    if (useOffline && !isPackDownloaded(effTarget)) {
+      setDragResult({
+        originalText: extracted,
+        translatedText: `⚠️ ${t.common.missingPackTitle} (${getLangName(effTarget)})`,
+        effectiveTarget: effTarget,
+        loading: false,
+        x: dropPos.x,
+        y: dropPos.y,
+        clientX,
+        clientY,
+      });
+      return;
+    }
+
+    try {
+      const res = await executeTranslation(extracted, sourceLang, effTarget, false, useOffline);
+      setDragResult({
+        originalText: extracted,
+        translatedText: res.result.translatedText,
+        effectiveTarget: effTarget,
+        loading: false,
+        x: dropPos.x,
+        y: dropPos.y,
+        clientX,
+        clientY,
+      });
+    } catch (err: unknown) {
+      setDragResult({
+        originalText: extracted,
+        translatedText: err instanceof Error ? err.message : t.common.retry,
+        effectiveTarget: effTarget,
+        loading: false,
+        x: dropPos.x,
+        y: dropPos.y,
+        clientX,
+        clientY,
+      });
+    }
+  };
+
   const translateSpotAtDrop = async (clientX: number, clientY: number, dropPos: { x: number; y: number }) => {
     setIsOpen(false);
     setFullScreenActive(false);
@@ -155,44 +247,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
 
     const extracted = extractReadableTextAtPoint(clientX, clientY);
     if (!extracted) return;
-
-    setDragResult({
-      originalText: extracted,
-      translatedText: '',
-      loading: true,
-      x: dropPos.x,
-      y: dropPos.y,
-    });
-
-    if (forceOffline && !isPackDownloaded(targetLang)) {
-      setDragResult({
-        originalText: extracted,
-        translatedText: `⚠️ ${t.common.missingPackTitle} (${getLangName(targetLang)})`,
-        loading: false,
-        x: dropPos.x,
-        y: dropPos.y,
-      });
-      return;
-    }
-
-    try {
-      const res = await executeTranslation(extracted, sourceLang, targetLang, false, forceOffline);
-      setDragResult({
-        originalText: extracted,
-        translatedText: res.result.translatedText,
-        loading: false,
-        x: dropPos.x,
-        y: dropPos.y,
-      });
-    } catch (err: unknown) {
-      setDragResult({
-        originalText: extracted,
-        translatedText: err instanceof Error ? err.message : t.common.retry,
-        loading: false,
-        x: dropPos.x,
-        y: dropPos.y,
-      });
-    }
+    await translateSpotText(extracted, dropPos, clientX, clientY);
   };
 
   const handleTranslateFullScreen = async () => {
@@ -203,7 +258,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
       window.dispatchEvent(new CustomEvent('tarjuman-sim-translate-screen'));
     }
 
-    if (forceOffline && !isPackDownloaded(targetLang)) {
+    if (effectiveOffline && !isPackDownloaded(targetLang)) {
       setFullScreenActive(true);
       setFullScreenLoading(false);
       setFullScreenChips([
@@ -256,7 +311,8 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       try {
-        const res = await executeTranslation(b.text, sourceLang, targetLang, false, forceOffline);
+        const effDst = resolveEffectiveTarget(b.text, sourceLang, targetLang);
+        const res = await executeTranslation(b.text, sourceLang, effDst, false, effectiveOffline);
         const out = res.result.translatedText?.trim();
         if (out && out !== b.text) {
           const maxW = Math.min(280, Math.max(150, b.rect.width));
@@ -323,15 +379,16 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
 
   const handleQuickTranslate = async () => {
     if (!inputText.trim()) return;
+    const effTarget = resolveEffectiveTarget(inputText, sourceLang, targetLang);
 
-    if (forceOffline && !isPackDownloaded(targetLang)) {
-      setTranslatedText(`⚠️ ${t.common.missingPackTitle} (${getLangName(targetLang)})`);
+    if (effectiveOffline && !isPackDownloaded(effTarget)) {
+      setTranslatedText(`⚠️ ${t.common.missingPackTitle} (${getLangName(effTarget)})`);
       return;
     }
 
     setIsLoading(true);
     try {
-      const res = await executeTranslation(inputText, sourceLang, targetLang, false, forceOffline);
+      const res = await executeTranslation(inputText, sourceLang, effTarget, false, effectiveOffline);
       setTranslatedText(res.result.translatedText);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : t.common.retry;
@@ -350,7 +407,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
       handleQuickTranslate();
     }, 400);
     return () => clearTimeout(timer);
-  }, [inputText, sourceLang, targetLang, forceOffline]);
+  }, [inputText, sourceLang, targetLang, effectiveOffline]);
 
   const handleCopy = (textToCopy = translatedText) => {
     if (!textToCopy) return;
@@ -414,9 +471,9 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
 
             <div
               className={`absolute bottom-1 right-1 w-3 h-3 rounded-full border-2 border-slate-950 ${
-                forceOffline ? 'bg-amber-400' : 'bg-emerald-400'
+                effectiveOffline ? 'bg-amber-400' : 'bg-emerald-400'
               }`}
-              title={forceOffline ? t.common.offlineLabel : t.common.onlineLabel}
+              title={effectiveOffline ? t.common.offlineLabel : t.common.onlineLabel}
             />
           </div>
 
@@ -491,9 +548,31 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
           className="fixed z-50 w-76 bg-slate-900/95 backdrop-blur-xl border border-red-500/45 rounded-2xl shadow-2xl shadow-rose-950/40 p-3 text-slate-100 animate-in fade-in zoom-in-95 duration-150 space-y-2"
         >
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
-            <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
-              <span>{fb.magnifierSpotChip}</span>
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+                <span>{fb.magnifierSpotChip}</span>
+              </span>
+              <button
+                onClick={() => {
+                  const nextOffline = toggleBallMode();
+                  translateSpotText(
+                    dragResult.originalText,
+                    { x: dragResult.x, y: dragResult.y },
+                    dragResult.clientX,
+                    dragResult.clientY,
+                    nextOffline
+                  );
+                }}
+                className={`text-[10px] px-1.5 py-0.5 rounded-md border font-bold flex items-center gap-1 transition ${
+                  effectiveOffline
+                    ? 'bg-amber-950 text-amber-200 border-amber-700'
+                    : 'bg-emerald-950 text-emerald-200 border-emerald-700'
+                }`}
+              >
+                {effectiveOffline ? <WifiOff className="w-3 h-3" /> : <Globe className="w-3 h-3" />}
+                <span>{effectiveOffline ? fb.offlineBadge : fb.onlineBadge} ⇄</span>
+              </button>
+            </div>
             <button
               onClick={() => setDragResult(null)}
               className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white"
@@ -519,7 +598,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
               </p>
               <div className="flex items-center gap-1 shrink-0">
                 <button
-                  onClick={() => speakText(dragResult.translatedText, targetLang)}
+                  onClick={() => speakText(dragResult.translatedText, dragResult.effectiveTarget)}
                   className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300"
                   title={t.common.listen}
                 >
@@ -563,9 +642,17 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
               <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
               <h3 className="font-bold text-sm text-cyan-300 flex items-center gap-1.5 flex-wrap">
                 <span>{fb.popupTitle}</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
-                  {forceOffline ? fb.offlineBadge : fb.onlineBadge}
-                </span>
+                <button
+                  onClick={() => toggleBallMode()}
+                  className={`text-[10px] px-2 py-0.5 rounded-md border font-bold flex items-center gap-1 transition ${
+                    effectiveOffline
+                      ? 'bg-amber-950 text-amber-200 border-amber-700'
+                      : 'bg-emerald-950 text-emerald-200 border-emerald-700'
+                  }`}
+                >
+                  {effectiveOffline ? <WifiOff className="w-3 h-3" /> : <Globe className="w-3 h-3" />}
+                  <span>{effectiveOffline ? fb.offlineBadge : fb.onlineBadge} ⇄</span>
+                </button>
               </h3>
             </div>
             <div className="flex items-center gap-1">
@@ -729,7 +816,7 @@ export const FloatingBall: React.FC<FloatingBallProps> = ({
                 onClick={async () => {
                   const res = externalRunning
                     ? await disableExternalFloatingBall(appLang)
-                    : await enableExternalFloatingBall(targetLang, forceOffline, appLang, sourceLang);
+                    : await enableExternalFloatingBall(targetLang, effectiveOffline, appLang, sourceLang);
                   setExternalRunning(res.running);
                   if (typeof res.accessibilityGranted === 'boolean') {
                     setAccessibilityGranted(res.accessibilityGranted);

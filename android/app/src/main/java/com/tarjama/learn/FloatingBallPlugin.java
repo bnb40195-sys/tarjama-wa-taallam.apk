@@ -167,6 +167,7 @@ public class FloatingBallPlugin extends Plugin {
         ret.put("permissionGranted", canDrawOverlays());
         ret.put("accessibilityGranted", isAccessibilityGranted());
         ret.put("running", FloatingBallService.isRunning());
+        ret.put("forceOffline", FloatingBallService.isForceOfflineActive());
         call.resolve(ret);
     }
 

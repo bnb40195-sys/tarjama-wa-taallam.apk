@@ -37,6 +37,7 @@ interface FloatingBallOverlayPlugin {
     permissionGranted: boolean;
     accessibilityGranted?: boolean;
     running: boolean;
+    forceOffline?: boolean;
   }>;
 }
 
@@ -49,6 +50,7 @@ export interface ExternalBallStatus {
   running: boolean;
   permissionGranted: boolean;
   accessibilityGranted: boolean;
+  forceOffline?: boolean;
 }
 
 export interface ExternalBallActionResult {
@@ -91,6 +93,7 @@ export async function getExternalBallStatus(): Promise<ExternalBallStatus> {
         running: Boolean(status.running),
         permissionGranted: Boolean(status.permissionGranted),
         accessibilityGranted: Boolean(status.accessibilityGranted),
+        forceOffline: typeof status.forceOffline === 'boolean' ? status.forceOffline : undefined,
       };
     } catch {
       return {
@@ -370,6 +373,27 @@ function buildPipTranslatorUi(
   title.style.fontSize = '13px';
   title.style.color = '#67e8f9';
 
+  let currentOffline = forceOffline;
+
+  const modeBtn = doc.createElement('button');
+  const syncModeBtnStyle = () => {
+    modeBtn.textContent = currentOffline ? t.floatingBall.offlineBadge : t.floatingBall.onlineBadge;
+    modeBtn.style.background = currentOffline ? '#451a03' : '#064e3b';
+    modeBtn.style.color = currentOffline ? '#fde68a' : '#6ee7b7';
+    modeBtn.style.border = currentOffline ? '1px solid #d97706' : '1px solid #059669';
+  };
+  modeBtn.style.borderRadius = '8px';
+  modeBtn.style.padding = '4px 8px';
+  modeBtn.style.fontSize = '11px';
+  modeBtn.style.fontWeight = '700';
+  modeBtn.style.cursor = 'pointer';
+  syncModeBtnStyle();
+
+  const headerActions = doc.createElement('div');
+  headerActions.style.display = 'flex';
+  headerActions.style.alignItems = 'center';
+  headerActions.style.gap = '6px';
+
   const closeBtn = doc.createElement('button');
   closeBtn.textContent = `${t.common.close} ✕`;
   closeBtn.style.background = '#4c0519';
@@ -384,8 +408,10 @@ function buildPipTranslatorUi(
     pipWin.close();
   });
 
+  headerActions.appendChild(modeBtn);
+  headerActions.appendChild(closeBtn);
   header.appendChild(title);
-  header.appendChild(closeBtn);
+  header.appendChild(headerActions);
   card.appendChild(header);
 
   const select = doc.createElement('select');
@@ -446,14 +472,32 @@ function buildPipTranslatorUi(
   const runTranslate = async () => {
     const text = input.value.trim();
     if (!text) return;
+    let effectiveTarget = select.value;
+    const hasAr = /[\u0600-\u06FF]/.test(text);
+    const hasLatin = /[a-zA-Z]/.test(text);
+    if (hasAr && !hasLatin && effectiveTarget === 'ar') {
+      effectiveTarget = 'en';
+      select.value = 'en';
+    } else if (!hasAr && hasLatin && effectiveTarget === 'en') {
+      effectiveTarget = 'ar';
+      select.value = 'ar';
+    }
     output.textContent = t.common.translating;
     try {
-      const res = await executeTranslation(text, 'auto', select.value, false, forceOffline);
+      const res = await executeTranslation(text, 'auto', effectiveTarget, false, currentOffline);
       output.textContent = res.result.translatedText;
     } catch (err: unknown) {
       output.textContent = err instanceof Error ? err.message : 'تعذر إتمام الترجمة';
     }
   };
+
+  modeBtn.addEventListener('click', () => {
+    currentOffline = !currentOffline;
+    syncModeBtnStyle();
+    if (input.value.trim()) {
+      runTranslate();
+    }
+  });
 
   btn.addEventListener('click', runTranslate);
   input.addEventListener('keydown', (ev) => {

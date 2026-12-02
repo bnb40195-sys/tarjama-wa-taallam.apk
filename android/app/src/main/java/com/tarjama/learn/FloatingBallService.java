@@ -9,6 +9,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -16,6 +17,8 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.os.Build;
 import android.os.Handler;
@@ -28,6 +31,7 @@ import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -43,6 +47,7 @@ import androidx.core.app.NotificationCompat;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -70,11 +75,22 @@ public class FloatingBallService extends Service {
 
     private static final String CHANNEL_ID = "tarjama_floating_ball_channel";
     private static final int NOTIFICATION_ID = 4091;
+    private static final String PREFS_NAME = "tarjama_ball_prefs";
+    private static final String KEY_FORCE_OFFLINE = "forceOffline";
+    private static final String KEY_TARGET_LANG = "targetLang";
+    private static final String KEY_SOURCE_LANG = "sourceLang";
+    private static final String HOSTED_TRANSLATE_URL =
+        "https://ais-pre-j3y23lvxqd46wlzyfhck4k-216643831360.us-east1.run.app/api/translate";
 
     private static volatile boolean running = false;
+    private static volatile boolean activeForceOffline = false;
 
     public static boolean isRunning() {
         return running;
+    }
+
+    public static boolean isForceOfflineActive() {
+        return activeForceOffline;
     }
 
     private WindowManager windowManager;
@@ -84,6 +100,7 @@ public class FloatingBallService extends Service {
     private TextView ballIconView;
     private TextView ballLabelView;
     private View ballStatusDot;
+    private TextView ballModePill;
     private View panelView;
     private View screenBannerView;
     private View spotResultCardView;
@@ -102,8 +119,15 @@ public class FloatingBallService extends Service {
     private TextView resultTextView;
     private View resultContainer;
     private TextView modeBadgeView;
+    private TextView panelOnlineBtn;
+    private TextView panelOfflineBtn;
     private TextView sourceLangButton;
     private TextView targetLangButton;
+
+    // Active spot lens state so toggling mode/language right on the spot card re-translates in place
+    private String lastSpotOriginal = "";
+    private int lastSpotAnchorX = 0;
+    private int lastSpotAnchorY = 0;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newFixedThreadPool(3);
@@ -111,6 +135,8 @@ public class FloatingBallService extends Service {
 
     // Offline vocabulary lookup loaded from all 10 APK bundled JSON packs
     private final Map<String, Map<String, String>> dictionaryIndex = new HashMap<>();
+    private final Map<String, Map<String, String>> normalizedDictionaryIndex = new HashMap<>();
+    private final Object dictLock = new Object();
     private volatile boolean dictionaryLoaded = false;
 
     private static final String[][] TARGET_LANGS = {
@@ -146,6 +172,7 @@ public class FloatingBallService extends Service {
     public void onCreate() {
         super.onCreate();
         running = true;
+        loadSavedPrefs();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
         startForegroundCompat();
@@ -165,6 +192,7 @@ public class FloatingBallService extends Service {
             }
             if (intent.hasExtra(EXTRA_FORCE_OFFLINE)) {
                 forceOffline = intent.getBooleanExtra(EXTRA_FORCE_OFFLINE, false);
+                activeForceOffline = forceOffline;
             }
             String reqSource = intent.getStringExtra(EXTRA_SOURCE_LANG);
             if (!TextUtils.isEmpty(reqSource)) {
@@ -174,6 +202,7 @@ public class FloatingBallService extends Service {
             if (!TextUtils.isEmpty(reqTarget)) {
                 setTargetLanguageByCode(reqTarget);
             }
+            savePrefs();
             refreshModeUI();
 
             if (ACTION_TRANSLATE_FULL_SCREEN.equals(action)) {
@@ -183,6 +212,43 @@ public class FloatingBallService extends Service {
         }
         running = true;
         return START_STICKY;
+    }
+
+    private void loadSavedPrefs() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            forceOffline = prefs.getBoolean(KEY_FORCE_OFFLINE, false);
+            activeForceOffline = forceOffline;
+            String savedSrc = prefs.getString(KEY_SOURCE_LANG, "auto");
+            String savedDst = prefs.getString(KEY_TARGET_LANG, "ar");
+            setSourceLanguageByCode(savedSrc);
+            setTargetLanguageByCode(savedDst);
+        } catch (Exception ignored) {}
+    }
+
+    private void savePrefs() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                .putBoolean(KEY_FORCE_OFFLINE, forceOffline)
+                .putString(KEY_SOURCE_LANG, sourceLang)
+                .putString(KEY_TARGET_LANG, targetLang)
+                .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void setForceOfflineMode(boolean offline, boolean showToast) {
+        forceOffline = offline;
+        activeForceOffline = offline;
+        savePrefs();
+        refreshModeUI();
+        setBallMagnifierMode(false);
+        if (showToast) {
+            String msg = offline
+                ? "📴 وضع أوفلاين (حزم الجهاز) مفعّل"
+                : "🌐 وضع أونلاين (ترجمة فورية متصلة) مفعّل";
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Nullable
@@ -283,13 +349,15 @@ public class FloatingBallService extends Service {
     }
 
     private void createFloatingBallView() {
-        int outerSize = dp(66);
+        int outerWidth = dp(76);
+        int outerHeight = dp(86);
+        int sphereContainerSize = dp(64);
         int innerSize = dp(56);
         DisplayMetrics dm = getResources().getDisplayMetrics();
 
         ballParams = new WindowManager.LayoutParams(
-            outerSize,
-            outerSize,
+            outerWidth,
+            outerHeight,
             getOverlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
@@ -300,9 +368,13 @@ public class FloatingBallService extends Service {
 
         FrameLayout wrapper = new FrameLayout(this);
 
-        // Soft outer glow ring
+        // Soft outer glow ring behind the sphere
         View glow = new View(this);
-        FrameLayout.LayoutParams glowLp = new FrameLayout.LayoutParams(outerSize, outerSize, Gravity.CENTER);
+        FrameLayout.LayoutParams glowLp = new FrameLayout.LayoutParams(
+            sphereContainerSize,
+            sphereContainerSize,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
         wrapper.addView(glow, glowLp);
         ballGlowView = glow;
 
@@ -353,19 +425,43 @@ public class FloatingBallService extends Service {
             )
         );
 
-        FrameLayout.LayoutParams sphereLp = new FrameLayout.LayoutParams(innerSize, innerSize, Gravity.CENTER);
+        FrameLayout.LayoutParams sphereLp = new FrameLayout.LayoutParams(
+            innerSize,
+            innerSize,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        sphereLp.topMargin = dp(4);
         wrapper.addView(sphereFrame, sphereLp);
 
-        // Status indicator dot at bottom-right
+        // Status indicator dot at bottom-right of sphere
         View dot = new View(this);
-        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(13), dp(13), Gravity.BOTTOM | Gravity.RIGHT);
-        dotLp.rightMargin = dp(6);
-        dotLp.bottomMargin = dp(6);
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(12), dp(12), Gravity.TOP | Gravity.RIGHT);
+        dotLp.rightMargin = dp(10);
+        dotLp.topMargin = dp(47);
         wrapper.addView(dot, dotLp);
         ballStatusDot = dot;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             dot.setElevation(dp(10));
         }
+
+        // One-tap clickable Online / Offline toggle pill attached directly to the ball
+        TextView modePill = new TextView(this);
+        modePill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        modePill.setTypeface(null, Typeface.BOLD);
+        modePill.setGravity(Gravity.CENTER);
+        modePill.setPadding(dp(7), dp(2), dp(7), dp(2));
+        modePill.setIncludeFontPadding(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            modePill.setElevation(dp(11));
+        }
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        pillLp.bottomMargin = dp(2);
+        wrapper.addView(modePill, pillLp);
+        ballModePill = modePill;
 
         setBallMagnifierMode(false);
 
@@ -374,7 +470,18 @@ public class FloatingBallService extends Service {
             private int initialY;
             private float initialTouchX;
             private float initialTouchY;
+            private float downLocalY;
             private boolean isDrag;
+            private boolean longPressTriggered;
+            private final Runnable longPressRunnable = () -> {
+                if (!isDrag && running) {
+                    longPressTriggered = true;
+                    if (ballView != null) {
+                        ballView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
+                    toggleModeFromBall();
+                }
+            };
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -384,7 +491,11 @@ public class FloatingBallService extends Service {
                         initialY = ballParams.y;
                         initialTouchX = event.getRawX();
                         initialTouchY = event.getRawY();
+                        downLocalY = event.getY();
                         isDrag = false;
+                        longPressTriggered = false;
+                        mainHandler.removeCallbacks(longPressRunnable);
+                        mainHandler.postDelayed(longPressRunnable, 520);
                         return true;
 
                     case MotionEvent.ACTION_MOVE:
@@ -393,14 +504,17 @@ public class FloatingBallService extends Service {
                         if (Math.hypot(dx, dy) > dp(6)) {
                             if (!isDrag) {
                                 isDrag = true;
-                                setBallMagnifierMode(true);
-                                dismissSpotResultCard();
+                                mainHandler.removeCallbacks(longPressRunnable);
+                                if (!longPressTriggered) {
+                                    setBallMagnifierMode(true);
+                                    dismissSpotResultCard();
+                                }
                             }
                         }
-                        if (isDrag) {
+                        if (isDrag && !longPressTriggered) {
                             DisplayMetrics metrics = getResources().getDisplayMetrics();
-                            int maxX = Math.max(0, metrics.widthPixels - outerSize);
-                            int maxY = Math.max(0, metrics.heightPixels - outerSize);
+                            int maxX = Math.max(0, metrics.widthPixels - outerWidth);
+                            int maxY = Math.max(0, metrics.heightPixels - outerHeight);
                             ballParams.x = Math.max(0, Math.min(maxX, initialX + (int) dx));
                             ballParams.y = Math.max(dp(12), Math.min(maxY, initialY + (int) dy));
                             try {
@@ -410,21 +524,29 @@ public class FloatingBallService extends Service {
                         return true;
 
                     case MotionEvent.ACTION_UP:
+                        mainHandler.removeCallbacks(longPressRunnable);
                         setBallMagnifierMode(false);
+                        if (longPressTriggered) {
+                            return true;
+                        }
                         if (isDrag) {
-                            // Dragged & released like magnifier 🔍 -> Translate targeted text under the lens
-                            int centerX = ballParams.x + (outerSize / 2);
-                            int centerY = ballParams.y + (outerSize / 2);
+                            // Dragged & released like magnifier 🔍 -> Translate targeted text under the lens center
+                            int centerX = ballParams.x + (outerWidth / 2);
+                            int centerY = ballParams.y + dp(32);
                             hideOverlayPanel();
                             triggerSpotTranslationAt(centerX, centerY);
+                        } else if (downLocalY >= dp(58)) {
+                            // Tapped directly on the ball's Online/Offline pill -> Toggle mode instantly!
+                            toggleModeFromBall();
                         } else {
-                            // Stationary tap -> Open/close sleek popup panel
+                            // Stationary tap on the sphere -> Open/close sleek popup panel
                             dismissSpotResultCard();
                             toggleOverlayPanel();
                         }
                         return true;
 
                     case MotionEvent.ACTION_CANCEL:
+                        mainHandler.removeCallbacks(longPressRunnable);
                         setBallMagnifierMode(false);
                         return true;
                 }
@@ -436,39 +558,86 @@ public class FloatingBallService extends Service {
         windowManager.addView(ballView, ballParams);
     }
 
+    private void toggleModeFromBall() {
+        setForceOfflineMode(!forceOffline, true);
+        if (panelVisible && inputEditText != null && !TextUtils.isEmpty(inputEditText.getText())) {
+            performOverlayTranslation(inputEditText.getText().toString());
+        } else if (spotResultCardView != null && !TextUtils.isEmpty(lastSpotOriginal)) {
+            retranslateActiveSpot();
+        }
+    }
+
     /**
-     * Switches the ball between idle (🔮 ترجمة) and active magnifier aiming lens (🔍 عدسة) matching the user's screenshot.
+     * Switches the ball between idle (Online / Offline mode) and active magnifier aiming lens (🔍 عدسة).
      */
     private void setBallMagnifierMode(boolean magnifierActive) {
+        boolean offlineIdle = !magnifierActive && forceOffline;
         if (ballGlowView != null) {
             GradientDrawable glowBg = new GradientDrawable();
             glowBg.setShape(GradientDrawable.OVAL);
-            glowBg.setColor(Color.parseColor(magnifierActive ? "#66EF4444" : "#3806B6D4"));
+            String glowHex = magnifierActive
+                ? "#66EF4444"
+                : (offlineIdle ? "#4DF59E0B" : "#3806B6D4");
+            glowBg.setColor(Color.parseColor(glowHex));
             ballGlowView.setBackground(glowBg);
             ballGlowView.setScaleX(magnifierActive ? 1.15f : 1.0f);
             ballGlowView.setScaleY(magnifierActive ? 1.15f : 1.0f);
         }
         if (ballSphereView != null) {
-            GradientDrawable circleBg = new GradientDrawable(
-                GradientDrawable.Orientation.BL_TR,
-                magnifierActive
-                    ? new int[] { Color.parseColor("#18181B"), Color.parseColor("#7F1D1D") }
+            int[] colors = magnifierActive
+                ? new int[] { Color.parseColor("#18181B"), Color.parseColor("#7F1D1D") }
+                : (offlineIdle
+                    ? new int[] {
+                        Color.parseColor("#1C1917"),
+                        Color.parseColor("#451A03"),
+                        Color.parseColor("#78350F"),
+                    }
                     : new int[] {
                         Color.parseColor("#0F172A"),
                         Color.parseColor("#1E293B"),
                         Color.parseColor("#172554"),
-                    }
+                    });
+            GradientDrawable circleBg = new GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                colors
             );
             circleBg.setShape(GradientDrawable.OVAL);
-            circleBg.setStroke(dp(2), Color.parseColor(magnifierActive ? "#EF4444" : "#22D3EE"));
+            String strokeHex = magnifierActive
+                ? "#EF4444"
+                : (offlineIdle ? "#F59E0B" : "#22D3EE");
+            circleBg.setStroke(dp(2), Color.parseColor(strokeHex));
             ballSphereView.setBackground(circleBg);
         }
         if (ballIconView != null) {
-            ballIconView.setText(magnifierActive ? "🔍" : "🔮");
+            ballIconView.setText(magnifierActive ? "🔍" : (offlineIdle ? "📴" : "🔮"));
         }
         if (ballLabelView != null) {
-            ballLabelView.setText(magnifierActive ? "عدسة" : "ترجمة");
-            ballLabelView.setTextColor(Color.parseColor(magnifierActive ? "#FCA5A5" : "#67E8F9"));
+            if (magnifierActive) {
+                ballLabelView.setText("عدسة");
+                ballLabelView.setTextColor(Color.parseColor("#FCA5A5"));
+            } else if (offlineIdle) {
+                ballLabelView.setText("أوفلاين");
+                ballLabelView.setTextColor(Color.parseColor("#FDE68A"));
+            } else {
+                ballLabelView.setText("أونلاين");
+                ballLabelView.setTextColor(Color.parseColor("#67E8F9"));
+            }
+        }
+        if (ballModePill != null) {
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(dp(999));
+            if (forceOffline) {
+                ballModePill.setText("📴 أوفلاين ⇄");
+                ballModePill.setTextColor(Color.parseColor("#FEF3C7"));
+                pillBg.setColor(Color.parseColor("#E678350F"));
+                pillBg.setStroke(dp(1), Color.parseColor("#F59E0B"));
+            } else {
+                ballModePill.setText("🌐 أونلاين ⇄");
+                ballModePill.setTextColor(Color.parseColor("#D1FAE5"));
+                pillBg.setColor(Color.parseColor("#E6064E3B"));
+                pillBg.setStroke(dp(1), Color.parseColor("#10B981"));
+            }
+            ballModePill.setBackground(pillBg);
         }
     }
 
@@ -535,10 +704,12 @@ public class FloatingBallService extends Service {
         modeBadgeView = new TextView(this);
         modeBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         modeBadgeView.setTypeface(null, Typeface.BOLD);
-        modeBadgeView.setPadding(dp(8), dp(3), dp(8), dp(3));
+        modeBadgeView.setPadding(dp(8), dp(4), dp(8), dp(4));
         modeBadgeView.setOnClickListener(v -> {
-            forceOffline = !forceOffline;
-            refreshModeUI();
+            setForceOfflineMode(!forceOffline, true);
+            if (inputEditText != null && !TextUtils.isEmpty(inputEditText.getText())) {
+                performOverlayTranslation(inputEditText.getText().toString());
+            }
         });
 
         LinearLayout titleWrap = new LinearLayout(this);
@@ -569,16 +740,55 @@ public class FloatingBallService extends Service {
         headerRow.addView(titleWrap);
         root.addView(headerRow);
 
-        // Thin divider
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#1E293B"));
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+        // Direct Online / Offline Segmented Switch inside Floating Ball Panel
+        LinearLayout modeSwitchRow = new LinearLayout(this);
+        modeSwitchRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeSwitchRow.setPadding(dp(3), dp(3), dp(3), dp(3));
+        GradientDrawable modeSwitchBg = new GradientDrawable();
+        modeSwitchBg.setCornerRadius(dp(12));
+        modeSwitchBg.setColor(Color.parseColor("#020617"));
+        modeSwitchBg.setStroke(dp(1), Color.parseColor("#1E293B"));
+        modeSwitchRow.setBackground(modeSwitchBg);
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(1)
+            LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        divLp.topMargin = dp(10);
-        divLp.bottomMargin = dp(10);
-        root.addView(divider, divLp);
+        msLp.topMargin = dp(8);
+        msLp.bottomMargin = dp(8);
+        modeSwitchRow.setLayoutParams(msLp);
+
+        panelOnlineBtn = new TextView(this);
+        panelOnlineBtn.setText("🌐 وضع أونلاين");
+        panelOnlineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        panelOnlineBtn.setTypeface(null, Typeface.BOLD);
+        panelOnlineBtn.setGravity(Gravity.CENTER);
+        panelOnlineBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        panelOnlineBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        panelOnlineBtn.setOnClickListener(v -> {
+            setForceOfflineMode(false, true);
+            if (inputEditText != null && !TextUtils.isEmpty(inputEditText.getText())) {
+                performOverlayTranslation(inputEditText.getText().toString());
+            }
+        });
+
+        panelOfflineBtn = new TextView(this);
+        panelOfflineBtn.setText("📴 وضع أوفلاين");
+        panelOfflineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        panelOfflineBtn.setTypeface(null, Typeface.BOLD);
+        panelOfflineBtn.setGravity(Gravity.CENTER);
+        panelOfflineBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        panelOfflineBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        panelOfflineBtn.setOnClickListener(v -> {
+            setForceOfflineMode(true, true);
+            if (inputEditText != null && !TextUtils.isEmpty(inputEditText.getText())) {
+                performOverlayTranslation(inputEditText.getText().toString());
+            }
+        });
+
+        modeSwitchRow.addView(panelOnlineBtn);
+        modeSwitchRow.addView(spaceView(4));
+        modeSwitchRow.addView(panelOfflineBtn);
+        root.addView(modeSwitchRow);
 
         // Language Selector Bar
         LinearLayout langBar = new LinearLayout(this);
@@ -600,6 +810,7 @@ public class FloatingBallService extends Service {
         targetLangButton.setOnClickListener(v -> {
             currentTargetIndex = (currentTargetIndex + 1) % TARGET_LANGS.length;
             targetLang = TARGET_LANGS[currentTargetIndex][0];
+            savePrefs();
             updateLangButtonsText();
             if (!TextUtils.isEmpty(inputEditText.getText())) {
                 performOverlayTranslation(inputEditText.getText().toString());
@@ -616,6 +827,7 @@ public class FloatingBallService extends Service {
             String oldSrc = sourceLang;
             setSourceLanguageByCode(targetLang);
             setTargetLanguageByCode(oldSrc);
+            savePrefs();
             updateLangButtonsText();
             if (!TextUtils.isEmpty(inputEditText.getText())) {
                 performOverlayTranslation(inputEditText.getText().toString());
@@ -636,6 +848,7 @@ public class FloatingBallService extends Service {
             } else {
                 sourceLang = TARGET_LANGS[currentSourceIndex][0];
             }
+            savePrefs();
             updateLangButtonsText();
             if (!TextUtils.isEmpty(inputEditText.getText())) {
                 performOverlayTranslation(inputEditText.getText().toString());
@@ -805,23 +1018,55 @@ public class FloatingBallService extends Service {
 
     private void refreshModeUI() {
         updateStatusDotColor();
-        if (modeBadgeView == null) return;
 
-        boolean offlineActive = forceOffline || !isInternetAvailable();
-        GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setCornerRadius(dp(8));
-        if (offlineActive) {
-            modeBadgeView.setText("أوفلاين: حزم الجهاز 📴");
-            modeBadgeView.setTextColor(Color.parseColor("#67E8F9"));
-            badgeBg.setColor(Color.parseColor("#083344"));
-            badgeBg.setStroke(dp(1), Color.parseColor("#155E75"));
-        } else {
-            modeBadgeView.setText("سحابي متصل 🌐");
-            modeBadgeView.setTextColor(Color.parseColor("#6EE7B7"));
-            badgeBg.setColor(Color.parseColor("#064E3B"));
-            badgeBg.setStroke(dp(1), Color.parseColor("#047857"));
+        boolean internetUp = isInternetAvailable();
+        boolean offlineActive = forceOffline;
+
+        if (modeBadgeView != null) {
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setCornerRadius(dp(8));
+            if (offlineActive) {
+                modeBadgeView.setText("أوفلاين 📴 ⇄");
+                modeBadgeView.setTextColor(Color.parseColor("#FDE68A"));
+                badgeBg.setColor(Color.parseColor("#451A03"));
+                badgeBg.setStroke(dp(1), Color.parseColor("#D97706"));
+            } else if (!internetUp) {
+                modeBadgeView.setText("بلا شبكة ⚠️");
+                modeBadgeView.setTextColor(Color.parseColor("#FDE68A"));
+                badgeBg.setColor(Color.parseColor("#451A03"));
+                badgeBg.setStroke(dp(1), Color.parseColor("#D97706"));
+            } else {
+                modeBadgeView.setText("أونلاين 🌐 ⇄");
+                modeBadgeView.setTextColor(Color.parseColor("#6EE7B7"));
+                badgeBg.setColor(Color.parseColor("#064E3B"));
+                badgeBg.setStroke(dp(1), Color.parseColor("#059669"));
+            }
+            modeBadgeView.setBackground(badgeBg);
         }
-        modeBadgeView.setBackground(badgeBg);
+
+        if (panelOnlineBtn != null && panelOfflineBtn != null) {
+            GradientDrawable onBg = new GradientDrawable();
+            onBg.setCornerRadius(dp(9));
+            if (!offlineActive) {
+                onBg.setColor(Color.parseColor("#059669"));
+                panelOnlineBtn.setTextColor(Color.WHITE);
+            } else {
+                onBg.setColor(Color.TRANSPARENT);
+                panelOnlineBtn.setTextColor(Color.parseColor("#94A3B8"));
+            }
+            panelOnlineBtn.setBackground(onBg);
+
+            GradientDrawable offBg = new GradientDrawable();
+            offBg.setCornerRadius(dp(9));
+            if (offlineActive) {
+                offBg.setColor(Color.parseColor("#D97706"));
+                panelOfflineBtn.setTextColor(Color.WHITE);
+            } else {
+                offBg.setColor(Color.TRANSPARENT);
+                panelOfflineBtn.setTextColor(Color.parseColor("#94A3B8"));
+            }
+            panelOfflineBtn.setBackground(offBg);
+        }
     }
 
     private void updateLangButtonsText() {
@@ -937,12 +1182,12 @@ public class FloatingBallService extends Service {
         resultTextView.setText("جاري الترجمة الفورية...");
 
         final String reqSrc = sourceLang;
-        final String reqDst = targetLang;
+        final String reqDst = resolveEffectiveTargetLang(clean, reqSrc, targetLang);
         executor.execute(() -> {
-            final String out = translateSmart(clean, reqSrc, reqDst);
+            final TranslationOutcome out = translateSmartOutcome(clean, reqSrc, reqDst);
             mainHandler.post(() -> {
                 if (resultTextView != null) {
-                    resultTextView.setText(out);
+                    resultTextView.setText(out.text);
                 }
             });
         });
@@ -966,12 +1211,15 @@ public class FloatingBallService extends Service {
             acc.captureScreenTextBlocks(this);
 
         if (blocks.isEmpty()) {
+            lastSpotOriginal = "";
             showSpotResultCard(
                 "لم يتم العثور على نص مقروء عند موضع العدسة",
                 "قد يكون النص داخل صورة أو عنصر غير نصي. يمكنك تجربة «ترجمة شاشة كاملة» أو لصق النص.",
                 dropX,
                 dropY,
-                true
+                true,
+                targetLang,
+                forceOffline
             );
             return;
         }
@@ -984,20 +1232,43 @@ public class FloatingBallService extends Service {
             return;
         }
 
-        showSpotResultCard(target.text, "جاري الترجمة الفورية...", target.bounds.centerX(), target.bounds.bottom, false);
+        lastSpotOriginal = target.text;
+        lastSpotAnchorX = target.bounds.centerX();
+        lastSpotAnchorY = target.bounds.bottom;
+        retranslateActiveSpot();
+    }
 
+    private void retranslateActiveSpot() {
+        if (TextUtils.isEmpty(lastSpotOriginal)) return;
+
+        final String original = lastSpotOriginal;
+        final int anchorX = lastSpotAnchorX;
+        final int anchorY = lastSpotAnchorY;
         final String reqSrc = sourceLang;
-        final String reqDst = targetLang;
+        final String reqDst = resolveEffectiveTargetLang(original, reqSrc, targetLang);
+
+        showSpotResultCard(
+            original,
+            "جاري الترجمة الفورية...",
+            anchorX,
+            anchorY,
+            false,
+            reqDst,
+            forceOffline
+        );
+
         executor.execute(() -> {
-            final String translated = translateSmart(target.text, reqSrc, reqDst);
+            final TranslationOutcome outcome = translateSmartOutcome(original, reqSrc, reqDst);
             mainHandler.post(() -> {
                 if (!running) return;
                 showSpotResultCard(
-                    target.text,
-                    TextUtils.isEmpty(translated) ? target.text : translated,
-                    target.bounds.centerX(),
-                    target.bounds.bottom,
-                    false
+                    original,
+                    TextUtils.isEmpty(outcome.text) ? original : outcome.text,
+                    anchorX,
+                    anchorY,
+                    outcome.warning,
+                    outcome.effectiveTargetLang,
+                    outcome.usedOffline
                 );
             });
         });
@@ -1008,12 +1279,14 @@ public class FloatingBallService extends Service {
         String translated,
         int anchorX,
         int anchorY,
-        boolean emptyWarning
+        boolean emptyWarning,
+        String effectiveDestLang,
+        boolean usedOfflineResult
     ) {
         dismissSpotResultCard();
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int width = Math.min(dp(300), dm.widthPixels - dp(24));
+        int width = Math.min(dp(316), dm.widthPixels - dp(24));
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1021,13 +1294,13 @@ public class FloatingBallService extends Service {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(16));
         bg.setColor(Color.parseColor("#F50F172A"));
-        bg.setStroke(dp(1), Color.parseColor(emptyWarning ? "#F59E0B" : "#EF4444"));
+        bg.setStroke(dp(1), Color.parseColor(emptyWarning ? "#F59E0B" : (usedOfflineResult ? "#F59E0B" : "#06B6D4")));
         card.setBackground(bg);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             card.setElevation(dp(14));
         }
 
-        // Top row
+        // Top row: Close + Lens Title
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1044,12 +1317,97 @@ public class FloatingBallService extends Service {
         badge.setTextColor(Color.parseColor("#FCA5A5"));
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         badge.setTypeface(null, Typeface.BOLD);
-        badge.setGravity(Gravity.RIGHT);
+        badge.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         topRow.addView(closeBtn);
         topRow.addView(badge);
         card.addView(topRow);
+
+        // Controls row: Online / Offline direct switch + Target Language pill
+        LinearLayout controlsRow = new LinearLayout(this);
+        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        controlsRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        ctrlLp.topMargin = dp(5);
+        controlsRow.setLayoutParams(ctrlLp);
+
+        TextView spotOnlineBtn = new TextView(this);
+        spotOnlineBtn.setText("🌐 أونلاين");
+        spotOnlineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        spotOnlineBtn.setTypeface(null, Typeface.BOLD);
+        spotOnlineBtn.setGravity(Gravity.CENTER);
+        spotOnlineBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable onBtnBg = new GradientDrawable();
+        onBtnBg.setCornerRadius(dp(8));
+        if (!forceOffline) {
+            spotOnlineBtn.setTextColor(Color.WHITE);
+            onBtnBg.setColor(Color.parseColor("#059669"));
+        } else {
+            spotOnlineBtn.setTextColor(Color.parseColor("#94A3B8"));
+            onBtnBg.setColor(Color.parseColor("#020617"));
+            onBtnBg.setStroke(dp(1), Color.parseColor("#1E293B"));
+        }
+        spotOnlineBtn.setBackground(onBtnBg);
+        spotOnlineBtn.setOnClickListener(v -> {
+            setForceOfflineMode(false, true);
+            retranslateActiveSpot();
+        });
+
+        TextView spotOfflineBtn = new TextView(this);
+        spotOfflineBtn.setText("📴 أوفلاين");
+        spotOfflineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        spotOfflineBtn.setTypeface(null, Typeface.BOLD);
+        spotOfflineBtn.setGravity(Gravity.CENTER);
+        spotOfflineBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        GradientDrawable offBtnBg = new GradientDrawable();
+        offBtnBg.setCornerRadius(dp(8));
+        if (forceOffline) {
+            spotOfflineBtn.setTextColor(Color.WHITE);
+            offBtnBg.setColor(Color.parseColor("#D97706"));
+        } else {
+            spotOfflineBtn.setTextColor(Color.parseColor("#94A3B8"));
+            offBtnBg.setColor(Color.parseColor("#020617"));
+            offBtnBg.setStroke(dp(1), Color.parseColor("#1E293B"));
+        }
+        spotOfflineBtn.setBackground(offBtnBg);
+        spotOfflineBtn.setOnClickListener(v -> {
+            setForceOfflineMode(true, true);
+            retranslateActiveSpot();
+        });
+
+        String langLabel = getTargetLangLabel(effectiveDestLang);
+        TextView spotLangBtn = new TextView(this);
+        spotLangBtn.setText("▾ " + langLabel);
+        spotLangBtn.setTextColor(Color.parseColor("#67E8F9"));
+        spotLangBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        spotLangBtn.setTypeface(null, Typeface.BOLD);
+        spotLangBtn.setGravity(Gravity.CENTER);
+        spotLangBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        spotLangBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        GradientDrawable langBg = new GradientDrawable();
+        langBg.setCornerRadius(dp(8));
+        langBg.setColor(Color.parseColor("#082F49"));
+        langBg.setStroke(dp(1), Color.parseColor("#0284C7"));
+        spotLangBtn.setBackground(langBg);
+        spotLangBtn.setOnClickListener(v -> {
+            setTargetLanguageByCode(effectiveDestLang);
+            currentTargetIndex = (currentTargetIndex + 1) % TARGET_LANGS.length;
+            targetLang = TARGET_LANGS[currentTargetIndex][0];
+            savePrefs();
+            updateLangButtonsText();
+            retranslateActiveSpot();
+        });
+
+        controlsRow.addView(spotOnlineBtn);
+        controlsRow.addView(spaceView(4));
+        controlsRow.addView(spotOfflineBtn);
+        controlsRow.addView(spaceView(6));
+        controlsRow.addView(spotLangBtn);
+        card.addView(controlsRow);
 
         // Original preview
         TextView origView = new TextView(this);
@@ -1062,7 +1420,7 @@ public class FloatingBallService extends Service {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        origLp.topMargin = dp(4);
+        origLp.topMargin = dp(5);
         origView.setLayoutParams(origLp);
         card.addView(origView);
 
@@ -1076,7 +1434,7 @@ public class FloatingBallService extends Service {
         GradientDrawable transBg = new GradientDrawable();
         transBg.setCornerRadius(dp(10));
         transBg.setColor(Color.parseColor("#020617"));
-        transBg.setStroke(dp(1), Color.parseColor("#164E63"));
+        transBg.setStroke(dp(1), Color.parseColor(emptyWarning ? "#D97706" : "#164E63"));
         transView.setBackground(transBg);
         LinearLayout.LayoutParams transLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1118,7 +1476,7 @@ public class FloatingBallService extends Service {
         card.addView(actions);
 
         int x = Math.max(dp(12), Math.min(dm.widthPixels - width - dp(12), anchorX - (width / 2)));
-        int y = Math.max(dp(48), Math.min(dm.heightPixels - dp(220), anchorY + dp(12)));
+        int y = Math.max(dp(48), Math.min(dm.heightPixels - dp(230), anchorY + dp(12)));
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
             width,
@@ -1175,9 +1533,10 @@ public class FloatingBallService extends Service {
         executor.execute(() -> {
             final List<TranslatedBlock> translatedBlocks = new ArrayList<>();
             for (ScreenTranslatorAccessibilityService.ScreenTextBlock b : blocks) {
-                String translated = translateSmart(b.text, reqSrc, reqDst);
-                if (!TextUtils.isEmpty(translated) && !translated.equalsIgnoreCase(b.text)) {
-                    translatedBlocks.add(new TranslatedBlock(b.bounds, b.text, translated));
+                String effDst = resolveEffectiveTargetLang(b.text, reqSrc, reqDst);
+                TranslationOutcome outcome = translateSmartOutcome(b.text, reqSrc, effDst);
+                if (!outcome.warning && !TextUtils.isEmpty(outcome.text) && !outcome.text.equalsIgnoreCase(b.text)) {
+                    translatedBlocks.add(new TranslatedBlock(b.bounds, b.text, outcome.text));
                 }
             }
 
@@ -1185,7 +1544,7 @@ public class FloatingBallService extends Service {
                 if (!running) return;
                 if (translatedBlocks.isEmpty()) {
                     clearScreenOverlays();
-                    Toast.makeText(this, "النصوص الظاهرة مطابقة للغة الهدف بالفعل", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "تعذرت ترجمة النصوص بالوضع الحالي — جرّب التبديل لأونلاين 🌐", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 renderScreenTranslationChips(translatedBlocks);
@@ -1421,32 +1780,146 @@ public class FloatingBallService extends Service {
     // =========================================================================
     // Hybrid Online + 10-Pack Offline Translation Engine
     // =========================================================================
+    private static class TranslationOutcome {
+        final String text;
+        final String effectiveTargetLang;
+        final boolean usedOffline;
+        final boolean warning;
+
+        TranslationOutcome(String text, String effectiveTargetLang, boolean usedOffline, boolean warning) {
+            this.text = text;
+            this.effectiveTargetLang = effectiveTargetLang;
+            this.usedOffline = usedOffline;
+            this.warning = warning;
+        }
+    }
+
+    private String getTargetLangLabel(String code) {
+        for (String[] pair : TARGET_LANGS) {
+            if (pair[0].equalsIgnoreCase(code)) {
+                return pair[1];
+            }
+        }
+        return code;
+    }
+
+    private boolean containsArabic(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '\u0600' && c <= '\u06FF') return true;
+        }
+        return false;
+    }
+
+    private boolean containsLatinLetters(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return true;
+        }
+        return false;
+    }
+
+    private String resolveEffectiveTargetLang(String text, String srcLang, String destLang) {
+        String dst = TextUtils.isEmpty(destLang) ? "ar" : destLang;
+        if (!TextUtils.isEmpty(srcLang) && !"auto".equalsIgnoreCase(srcLang)) {
+            return dst;
+        }
+        boolean hasAr = containsArabic(text);
+        boolean hasLatin = containsLatinLetters(text);
+        if (hasAr && !hasLatin && "ar".equalsIgnoreCase(dst)) {
+            return "en";
+        }
+        if (!hasAr && hasLatin && "en".equalsIgnoreCase(dst)) {
+            return "ar";
+        }
+        return dst;
+    }
+
     private boolean isInternetAvailable() {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return false;
-            NetworkInfo info = cm.getActiveNetworkInfo();
-            return info != null && info.isConnected();
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps == null) return false;
+                return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                NetworkInfo info = cm.getActiveNetworkInfo();
+                return info != null && info.isConnected();
+            }
+        } catch (SecurityException se) {
+            return true;
         } catch (Exception e) {
             return false;
         }
     }
 
-    private String translateSmart(String text, String srcLang, String destLang) {
+    private TranslationOutcome translateSmartOutcome(String text, String srcLang, String destLang) {
+        String effectiveDst = resolveEffectiveTargetLang(text, srcLang, destLang);
+
         if (!forceOffline && isInternetAvailable()) {
-            String online = translateOnlineHttp(text, srcLang, destLang);
-            if (!TextUtils.isEmpty(online)) {
-                return online;
+            String online = translateOnlineHttp(text, srcLang, effectiveDst);
+            if (!TextUtils.isEmpty(online) && !online.trim().equalsIgnoreCase(text.trim())) {
+                return new TranslationOutcome(online, effectiveDst, false, false);
             }
         }
-        return translateUsingLocalDictionary(text, destLang);
+
+        String local = translateUsingLocalDictionary(text, effectiveDst);
+        if (!TextUtils.isEmpty(local) && !local.trim().equalsIgnoreCase(text.trim())) {
+            return new TranslationOutcome(local, effectiveDst, true, false);
+        }
+
+        if (!forceOffline) {
+            // Even if initial connectivity check hesitated, attempt online HTTP before giving up
+            String retryOnline = translateOnlineHttp(text, srcLang, effectiveDst);
+            if (!TextUtils.isEmpty(retryOnline) && !retryOnline.trim().equalsIgnoreCase(text.trim())) {
+                return new TranslationOutcome(retryOnline, effectiveDst, false, false);
+            }
+            return new TranslationOutcome(
+                "تعذر الاتصال بالترجمة السحابية — تحقق من الإنترنت أو جرّب التبديل لوضع أوفلاين 📴",
+                effectiveDst,
+                false,
+                true
+            );
+        }
+
+        return new TranslationOutcome(
+            "الكلمة غير متوفرة في حزم الأوفلاين — اضغط «🌐 أونلاين» أعلاه للترجمة الفورية",
+            effectiveDst,
+            true,
+            true
+        );
     }
 
     private String translateOnlineHttp(String text, String srcLang, String destLang) {
+        String sl = TextUtils.isEmpty(srcLang) ? "auto" : srcLang;
+        String tl = TextUtils.isEmpty(destLang) ? "ar" : destLang;
+
+        String gtx = translateViaGoogleGtx(text, sl, tl);
+        if (!TextUtils.isEmpty(gtx) && !gtx.trim().equalsIgnoreCase(text.trim())) {
+            return gtx;
+        }
+
+        String myMemory = translateViaMyMemory(text, sl, tl);
+        if (!TextUtils.isEmpty(myMemory) && !myMemory.trim().equalsIgnoreCase(text.trim())) {
+            return myMemory;
+        }
+
+        String cloudApi = translateViaHostedApi(text, sl, tl);
+        if (!TextUtils.isEmpty(cloudApi) && !cloudApi.trim().equalsIgnoreCase(text.trim())) {
+            return cloudApi;
+        }
+
+        return null;
+    }
+
+    private String translateViaGoogleGtx(String text, String sl, String tl) {
         HttpURLConnection conn = null;
         try {
-            String sl = TextUtils.isEmpty(srcLang) ? "auto" : srcLang;
-            String tl = TextUtils.isEmpty(destLang) ? "ar" : destLang;
             String urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl="
                 + URLEncoder.encode(sl, "UTF-8")
                 + "&tl=" + URLEncoder.encode(tl, "UTF-8")
@@ -1455,9 +1928,13 @@ public class FloatingBallService extends Service {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4500);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5500);
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            );
+            conn.setRequestProperty("Accept", "application/json,text/plain,*/*");
 
             if (conn.getResponseCode() != 200) {
                 return null;
@@ -1488,19 +1965,113 @@ public class FloatingBallService extends Service {
         } catch (Exception ignored) {
             return null;
         } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
+            if (conn != null) conn.disconnect();
         }
     }
 
-    private void loadOfflineDictionariesAsync() {
-        executor.execute(() -> {
+    private String translateViaMyMemory(String text, String sl, String tl) {
+        HttpURLConnection conn = null;
+        try {
+            String resolvedSrc = "auto".equalsIgnoreCase(sl)
+                ? (containsArabic(text) ? "ar" : "en")
+                : sl;
+            if (resolvedSrc.equalsIgnoreCase(tl)) {
+                return null;
+            }
+            String urlStr = "https://api.mymemory.translated.net/get?q="
+                + URLEncoder.encode(text, "UTF-8")
+                + "&langpair=" + URLEncoder.encode(resolvedSrc + "|" + tl, "UTF-8");
+
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5500);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+
+            try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                JSONObject root = new JSONObject(sb.toString());
+                JSONObject data = root.optJSONObject("responseData");
+                if (data == null) return null;
+                String out = data.optString("translatedText", "").trim();
+                return out.isEmpty() ? null : out;
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String translateViaHostedApi(String text, String sl, String tl) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(HOSTED_TRANSLATE_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("Accept", "application/json");
+
+            JSONObject body = new JSONObject();
+            body.put("text", text);
+            body.put("from", sl);
+            body.put("to", tl);
+            body.put("detailed", false);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+
+            try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+            )) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                JSONObject root = new JSONObject(sb.toString());
+                String out = root.optString("translatedText", "").trim();
+                return out.isEmpty() ? null : out;
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void ensureOfflineDictionariesLoaded() {
+        if (dictionaryLoaded && !dictionaryIndex.isEmpty()) return;
+        synchronized (dictLock) {
+            if (dictionaryLoaded && !dictionaryIndex.isEmpty()) return;
             for (String path : PACK_FILES) {
                 loadPackAsset(path);
             }
             dictionaryLoaded = true;
-        });
+        }
+    }
+
+    private void loadOfflineDictionariesAsync() {
+        executor.execute(this::ensureOfflineDictionariesLoaded);
     }
 
     private void loadPackAsset(String assetPath) {
@@ -1533,9 +2104,16 @@ public class FloatingBallService extends Service {
                 if (langMap.isEmpty()) continue;
 
                 for (String val : langMap.values()) {
-                    String key = normalizeLookupKey(val);
-                    if (!key.isEmpty() && !dictionaryIndex.containsKey(key)) {
-                        dictionaryIndex.put(key, langMap);
+                    String[] parts = val.split("/");
+                    for (String part : parts) {
+                        String key = normalizeLookupKey(part);
+                        if (!key.isEmpty() && !dictionaryIndex.containsKey(key)) {
+                            dictionaryIndex.put(key, langMap);
+                        }
+                        String normKey = normalizeArabicForLookup(key);
+                        if (!normKey.isEmpty() && !normalizedDictionaryIndex.containsKey(normKey)) {
+                            normalizedDictionaryIndex.put(normKey, langMap);
+                        }
                     }
                 }
             }
@@ -1545,21 +2123,121 @@ public class FloatingBallService extends Service {
     private String normalizeLookupKey(String s) {
         if (s == null) return "";
         return s.toLowerCase(Locale.ROOT)
-            .replaceAll("[\\p{Punct}؟،؛]", " ")
+            .replaceAll("\\([^)]*\\)", "")
+            .replaceAll("[\\p{Punct}؟،؛«»\"']", " ")
             .replaceAll("\\s+", " ")
             .trim();
     }
 
-    private String translateUsingLocalDictionary(String text, String destLang) {
-        if (!dictionaryLoaded || dictionaryIndex.isEmpty()) {
-            loadPackAsset("public/packs/pack_en.json");
-            loadPackAsset("public/packs/pack_ar.json");
-            dictionaryLoaded = true;
-        }
-        String wholeKey = normalizeLookupKey(text);
-        Map<String, String> exact = dictionaryIndex.get(wholeKey);
+    private String normalizeArabicForLookup(String s) {
+        if (s == null) return "";
+        return s
+            .replaceAll("[\\u064B-\\u065F\\u0670\\u0640]", "")
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ى', 'ي')
+            .trim();
+    }
+
+    private String cleanTargetEntry(String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("\\([^)]*\\)", "").split("/")[0].trim();
+    }
+
+    private String lookupSingleWordOffline(String word, String destLang, int depth) {
+        if (depth > 2 || TextUtils.isEmpty(word)) return null;
+        String clean = normalizeLookupKey(word);
+        if (clean.isEmpty()) return null;
+
+        Map<String, String> exact = dictionaryIndex.get(clean);
         if (exact != null && exact.containsKey(destLang)) {
-            return exact.get(destLang);
+            return cleanTargetEntry(exact.get(destLang));
+        }
+
+        String normAr = normalizeArabicForLookup(clean);
+        Map<String, String> normMatch = normalizedDictionaryIndex.get(normAr);
+        if (normMatch != null && normMatch.containsKey(destLang)) {
+            return cleanTargetEntry(normMatch.get(destLang));
+        }
+
+        if (containsArabic(clean)) {
+            // Strip definite article "ال" (e.g., الموسيقى -> موسيقى -> the music)
+            if (normAr.startsWith("ال") && normAr.length() > 3) {
+                String base = normAr.substring(2);
+                String val = lookupSingleWordOffline(base, destLang, depth + 1);
+                if (!TextUtils.isEmpty(val)) {
+                    if ("en".equalsIgnoreCase(destLang) && !val.toLowerCase(Locale.ROOT).startsWith("the ")) {
+                        return "the " + val;
+                    }
+                    return val;
+                }
+            }
+            // Strip feminine "ة"
+            if (clean.endsWith("ة") && clean.length() > 3) {
+                String val = lookupSingleWordOffline(normAr.substring(0, normAr.length() - 1), destLang, depth + 1);
+                if (!TextUtils.isEmpty(val)) return val;
+            }
+            // Strip plural suffixes ات / ون / ين
+            if (normAr.endsWith("ات") && normAr.length() > 4) {
+                String base = normAr.substring(0, normAr.length() - 2);
+                String val = lookupSingleWordOffline(base + "ة", destLang, depth + 1);
+                if (TextUtils.isEmpty(val)) val = lookupSingleWordOffline(base, destLang, depth + 1);
+                if (!TextUtils.isEmpty(val)) return val;
+            }
+            if ((normAr.endsWith("ون") || normAr.endsWith("ين")) && normAr.length() > 4) {
+                String base = normAr.substring(0, normAr.length() - 2);
+                String val = lookupSingleWordOffline(base, destLang, depth + 1);
+                if (!TextUtils.isEmpty(val)) return val;
+            }
+            // Strip common prefixes وال / بال / لل / و / ف / ب / ل
+            String[][] prefixes = {
+                { "وال", "and " },
+                { "بال", "with " },
+                { "لل", "to " },
+                { "و", "and " },
+                { "ب", "with " },
+                { "ل", "for " },
+            };
+            for (String[] p : prefixes) {
+                if (normAr.startsWith(p[0]) && normAr.length() > p[0].length() + 2) {
+                    String rest = normAr.substring(p[0].length());
+                    String val = lookupSingleWordOffline(rest, destLang, depth + 1);
+                    if (!TextUtils.isEmpty(val)) {
+                        return "en".equalsIgnoreCase(destLang) ? (p[1] + val) : val;
+                    }
+                }
+            }
+        } else {
+            // Latin stemming: 's, ies, es, s, ed, ing
+            String[] stems = new String[] {
+                clean.endsWith("'s") && clean.length() > 3 ? clean.substring(0, clean.length() - 2) : null,
+                clean.endsWith("ies") && clean.length() > 4 ? clean.substring(0, clean.length() - 3) + "y" : null,
+                clean.endsWith("es") && clean.length() > 3 ? clean.substring(0, clean.length() - 2) : null,
+                clean.endsWith("s") && clean.length() > 3 ? clean.substring(0, clean.length() - 1) : null,
+                clean.endsWith("ed") && clean.length() > 4 ? clean.substring(0, clean.length() - 2) : null,
+                clean.endsWith("ed") && clean.length() > 4 ? clean.substring(0, clean.length() - 1) : null,
+                clean.endsWith("ing") && clean.length() > 5 ? clean.substring(0, clean.length() - 3) : null,
+                clean.endsWith("ing") && clean.length() > 5 ? clean.substring(0, clean.length() - 3) + "e" : null,
+            };
+            for (String stem : stems) {
+                if (stem != null) {
+                    Map<String, String> rec = dictionaryIndex.get(stem);
+                    if (rec != null && rec.containsKey(destLang)) {
+                        return cleanTargetEntry(rec.get(destLang));
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private String translateUsingLocalDictionary(String text, String destLang) {
+        ensureOfflineDictionariesLoaded();
+        String wholeKey = normalizeLookupKey(text);
+        String wholeMatch = lookupSingleWordOffline(wholeKey, destLang, 0);
+        if (!TextUtils.isEmpty(wholeMatch)) {
+            return wholeMatch;
         }
 
         String[] words = wholeKey.split(" ");
@@ -1571,26 +2249,26 @@ public class FloatingBallService extends Service {
 
             if (i + 1 < words.length) {
                 String two = w + " " + words[i + 1].trim();
-                Map<String, String> twoMatch = dictionaryIndex.get(two);
-                if (twoMatch != null && twoMatch.containsKey(destLang)) {
+                String twoMatch = lookupSingleWordOffline(two, destLang, 0);
+                if (!TextUtils.isEmpty(twoMatch)) {
                     if (out.length() > 0) out.append(" ");
-                    out.append(twoMatch.get(destLang));
+                    out.append(twoMatch);
                     matched++;
                     i++;
                     continue;
                 }
             }
 
-            Map<String, String> singleMatch = dictionaryIndex.get(w);
-            if (singleMatch != null && singleMatch.containsKey(destLang)) {
+            String singleMatch = lookupSingleWordOffline(w, destLang, 0);
+            if (!TextUtils.isEmpty(singleMatch)) {
                 if (out.length() > 0) out.append(" ");
-                out.append(singleMatch.get(destLang));
+                out.append(singleMatch);
                 matched++;
             } else {
                 if (out.length() > 0) out.append(" ");
                 out.append(w);
             }
         }
-        return matched > 0 ? out.toString() : text;
+        return matched > 0 ? out.toString() : null;
     }
 }

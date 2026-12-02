@@ -17,9 +17,10 @@ import {
   Send,
   PowerOff,
   ShieldCheck,
+  WifiOff,
 } from 'lucide-react';
 import { executeTranslation, speakText } from '../services/translatorService.ts';
-import { translateOffline } from '../services/offlineEngine.ts';
+import { AppNetworkMode, translateOffline } from '../services/offlineEngine.ts';
 import {
   getExternalBallStatus,
   enableExternalFloatingBall,
@@ -39,7 +40,10 @@ interface ScreenElement {
   isMe?: boolean;
 }
 
-export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ forceOffline }) => {
+export const ScreenTranslatorSim: React.FC<{
+  forceOffline: boolean;
+  onToggleMode?: (mode: AppNetworkMode) => void;
+}> = ({ forceOffline, onToggleMode }) => {
   const { appLang, t } = useI18n();
   const s = t.screenTab;
 
@@ -458,19 +462,40 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                     className={`relative w-12 h-12 rounded-full border-2 border-white/85 shadow-2xl flex flex-col items-center justify-center text-white cursor-pointer hover:scale-110 active:scale-95 transition ${
                       isDraggingBall
                         ? 'bg-gradient-to-tr from-zinc-900 via-rose-800 to-red-600 border-red-300'
+                        : forceOffline
+                        ? 'bg-gradient-to-tr from-amber-800 via-amber-700 to-orange-700 border-amber-300'
                         : 'bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-700'
                     }`}
                   >
-                    <span className="text-base">{isDraggingBall ? '🔍' : '🔮'}</span>
+                    <span className="text-base">{isDraggingBall ? '🔍' : forceOffline ? '📴' : '🔮'}</span>
                     <span className="text-[7px] font-black tracking-tighter">{s.ballLabel}</span>
                   </div>
 
-                  {/* Activate / Deactivate Choice Popover on Click */}
+                  {onToggleMode && !isDraggingBall && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onPointerUp={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleMode(forceOffline ? 'online' : 'offline');
+                      }}
+                      className={`mt-0.5 mx-auto px-1.5 py-0.5 rounded-full text-[8px] font-bold border shadow flex items-center gap-0.5 transition ${
+                        forceOffline
+                          ? 'bg-amber-950/95 text-amber-200 border-amber-500/70'
+                          : 'bg-emerald-950/95 text-emerald-200 border-emerald-500/70'
+                      }`}
+                    >
+                      <span>{forceOffline ? '📴 أوفلاين ⇄' : '🌐 أونلاين ⇄'}</span>
+                    </button>
+                  )}
+
+                  {/* Activate / Deactivate & Mode Switch Popover directly on the Floating Ball */}
                   {ballMenuOpen ? (
                     <div
                       onClick={(e) => e.stopPropagation()}
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute left-1/2 -translate-x-1/2 top-14 w-36 bg-slate-900/95 backdrop-blur-md border border-cyan-500/40 rounded-xl shadow-2xl p-1.5 space-y-1 z-50"
+                      className="absolute left-1/2 -translate-x-1/2 top-14 w-44 bg-slate-900/95 backdrop-blur-md border border-cyan-500/40 rounded-xl shadow-2xl p-1.5 space-y-1 z-50"
                     >
                       <button
                         onClick={() => {
@@ -507,6 +532,39 @@ export const ScreenTranslatorSim: React.FC<{ forceOffline: boolean }> = ({ force
                         </span>
                         {!isScreenTranslated && <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />}
                       </button>
+
+                      {onToggleMode && (
+                        <div className="pt-1 mt-1 border-t border-slate-800 grid grid-cols-2 gap-1">
+                          <button
+                            onClick={() => {
+                              onToggleMode('online');
+                              setBallMenuOpen(false);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition ${
+                              !forceOffline
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            <Globe className="w-3 h-3" />
+                            <span>{t.header.onlineBtn}</span>
+                          </button>
+                          <button
+                            onClick={() => {
+                              onToggleMode('offline');
+                              setBallMenuOpen(false);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition ${
+                              forceOffline
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            <WifiOff className="w-3 h-3" />
+                            <span>{t.header.offlineBtn}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="absolute left-1/2 -translate-x-1/2 -top-6 bg-slate-900/90 text-[9px] text-cyan-300 font-bold px-1.5 py-0.5 rounded whitespace-nowrap border border-cyan-800 pointer-events-none">

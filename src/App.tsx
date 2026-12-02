@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AppTab, Header } from './components/Header.tsx';
 import { TextTranslator } from './components/TextTranslator.tsx';
 import { CameraTranslator } from './components/CameraTranslator.tsx';
@@ -25,7 +25,11 @@ import {
   UI_LOCALES,
 } from './services/appTranslations.ts';
 import { I18nProvider } from './services/i18nContext.tsx';
-import { syncExternalBallConfig } from './services/systemFloatingBall.ts';
+import {
+  getExternalBallStatus,
+  isNativeAndroid,
+  syncExternalBallConfig,
+} from './services/systemFloatingBall.ts';
 import { WifiOff } from 'lucide-react';
 
 export default function App() {
@@ -59,7 +63,32 @@ export default function App() {
     };
   }, []);
 
+  const ballSyncReadyRef = useRef(!isNativeAndroid());
+
   useEffect(() => {
+    const syncFromBall = () => {
+      if (!isNativeAndroid()) return;
+      getExternalBallStatus().then((st) => {
+        ballSyncReadyRef.current = true;
+        if (st.running && typeof st.forceOffline === 'boolean') {
+          const nextMode: AppNetworkMode = st.forceOffline ? 'offline' : 'online';
+          setNetworkMode((prev) => {
+            if (prev !== nextMode) {
+              setAppNetworkMode(nextMode);
+              return nextMode;
+            }
+            return prev;
+          });
+        }
+      });
+    };
+    syncFromBall();
+    window.addEventListener('focus', syncFromBall);
+    return () => window.removeEventListener('focus', syncFromBall);
+  }, []);
+
+  useEffect(() => {
+    if (!ballSyncReadyRef.current) return;
     syncExternalBallConfig(appLang, isOffline);
   }, [appLang, isOffline]);
 
@@ -116,7 +145,7 @@ export default function App() {
           )}
 
           {activeTab === 'screen' && (
-            <ScreenTranslatorSim forceOffline={isOffline} />
+            <ScreenTranslatorSim forceOffline={isOffline} onToggleMode={handleToggleMode} />
           )}
 
           {activeTab === 'grammar' && (
