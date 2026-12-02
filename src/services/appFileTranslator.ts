@@ -4,6 +4,7 @@ import {
   isOfflineModeActive,
 } from './offlineEngine.ts';
 import { getLocalizedLangName, getStoredAppLanguage, UI_LOCALES } from './appTranslations.ts';
+import { translateDirectOnlineClient } from './translatorService.ts';
 
 export class MissingPackError extends Error {
   constructor(message: string) {
@@ -777,7 +778,8 @@ export async function translateEntriesBatch(
         signal,
       });
 
-      if (!response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
         throw new Error(`HTTP ${response.status}`);
       }
 
@@ -802,18 +804,32 @@ export async function translateEntriesBatch(
     } catch (err: any) {
       if (err?.name === 'AbortError') throw new Error(ui.appsFilesTab.stopBtn);
 
-      const eligibility = checkOfflineTranslationEligibility(fromLang, toLang);
-      if (eligibility.allowed) {
-        usedOfflineAny = true;
-        for (const c of chunk) {
-          resultEntries.push({
-            ...c,
-            translatedText: translateOfflineWithPlaceholders(c.originalText, fromLang, toLang),
-          });
+      // Try direct online HTTPS translation per item before offline fallback
+      try {
+        const directChunk = await Promise.all(
+          chunk.map(async (c) => {
+            const direct = await translateDirectOnlineClient(c.originalText, fromLang, toLang);
+            return {
+              ...c,
+              translatedText: direct.translatedText || c.originalText,
+            };
+          })
+        );
+        resultEntries.push(...directChunk);
+      } catch {
+        const eligibility = checkOfflineTranslationEligibility(fromLang, toLang);
+        if (eligibility.allowed) {
+          usedOfflineAny = true;
+          for (const c of chunk) {
+            resultEntries.push({
+              ...c,
+              translatedText: translateOfflineWithPlaceholders(c.originalText, fromLang, toLang),
+            });
+          }
+        } else {
+          const missingName = getLocalizedLangName(eligibility.missingCode || toLang, uiLang, eligibility.missingNameAr);
+          throw new MissingPackError(`${missingName}: ${ui.common.missingPackTitle} ${ui.common.missingPackHint}`);
         }
-      } else {
-        const missingName = getLocalizedLangName(eligibility.missingCode || toLang, uiLang, eligibility.missingNameAr);
-        throw new MissingPackError(`${missingName}: ${ui.common.missingPackTitle} ${ui.common.missingPackHint}`);
       }
     }
 

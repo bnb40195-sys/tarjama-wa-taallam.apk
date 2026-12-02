@@ -18,6 +18,17 @@ const __dirname = path.dirname(__filename);
 
 export const apiRouter = express.Router();
 
+// Allow cross-origin calls from Capacitor WebView (https://localhost / capacitor://localhost)
+apiRouter.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
 // Middleware to parse json with larger limit for base64 camera images and uploaded video clips
 apiRouter.use(express.json({ limit: '25mb' }));
 

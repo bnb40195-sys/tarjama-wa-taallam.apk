@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import dotenv from 'dotenv';
 import { getLinguisticEnrichment } from '../src/services/languageLexiconData.ts';
 
@@ -127,11 +127,11 @@ Return a pure JSON response (no markdown fences, just valid JSON) adhering to th
 
       const ai = getAI();
       const generatePromise = ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
-          temperature: 0.2,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction: 'You are an expert polyglot translator and lexicographer. Always respond with clean valid JSON.',
         },
       });
@@ -142,7 +142,8 @@ Return a pure JSON response (no markdown fences, just valid JSON) adhering to th
 
       const response: any = await Promise.race([generatePromise, timeoutPromise]);
       if (response && response.text) {
-        const parsed = JSON.parse(response.text.trim());
+        const cleanedJson = response.text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+        const parsed = JSON.parse(cleanedJson);
         return {
           translatedText: parsed.translatedText || text,
           detectedLanguage: parsed.detectedLanguage || sourceLang,
@@ -314,18 +315,18 @@ Note: Ensure top, left, width, height are reasonable percentages (0-100) represe
 
     const ai = getAI();
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: {
         parts: [imagePart, { text: prompt }],
       },
       config: {
         responseMimeType: 'application/json',
-        temperature: 0.2,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
-    const responseText = response.text || '{}';
-    const parsed = JSON.parse(responseText.trim());
+    const responseText = (response.text || '{}').trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+    const parsed = JSON.parse(responseText);
     return {
       fullOriginal: parsed.fullOriginal || '',
       fullTranslation: parsed.fullTranslation || '',
@@ -845,11 +846,11 @@ ${JSON.stringify(items)}`;
 
       const ai = getAI();
       const generatePromise = ai.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
-          temperature: 0.15,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction: 'You are an expert app and file localization translator. Output valid JSON array only.',
         },
       });
@@ -860,7 +861,8 @@ ${JSON.stringify(items)}`;
 
       const response: any = await Promise.race([generatePromise, timeoutPromise]);
       if (response && response.text) {
-        const parsed = JSON.parse(response.text.trim());
+        const cleanedBatch = response.text.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+        const parsed = JSON.parse(cleanedBatch);
         if (Array.isArray(parsed)) {
           const map = new Map<string, string>();
           for (const row of parsed) {

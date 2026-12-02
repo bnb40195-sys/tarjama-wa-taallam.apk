@@ -11,6 +11,7 @@ import {
 import { AVAILABLE_PACKS } from './offlineData.ts';
 import { TranslationResult, ImageTranslationResult } from '../../server/geminiService.ts';
 import { getLocalizedLangName, getStoredAppLanguage, UI_LOCALES } from './appTranslations.ts';
+import { getLinguisticEnrichment } from './languageLexiconData.ts';
 
 export interface HistoryItem extends TranslationResult {
   id: string;
@@ -57,6 +58,132 @@ export function clearHistory(): void {
   localStorage.removeItem(HISTORY_KEY);
 }
 
+const HOSTED_API_ORIGIN = 'https://ais-pre-j3y23lvxqd46wlzyfhck4k-216643831360.us-east1.run.app';
+
+function isStandaloneCapacitorShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location?.protocol || '';
+  const host = window.location?.hostname || '';
+  const port = window.location?.port || '';
+  return proto === 'capacitor:' || proto === 'file:' || (host === 'localhost' && !port);
+}
+
+async function postJsonApi<T>(path: string, payload: unknown, timeoutMs: number = 9000): Promise<T> {
+  const candidates = isStandaloneCapacitorShell()
+    ? [`${HOSTED_API_ORIGIN}${path}`]
+    : [path, `${HOSTED_API_ORIGIN}${path}`];
+
+  let lastErr: Error = new Error('Online API unreachable');
+
+  for (const url of candidates) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller?.signal,
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('application/json')) {
+        const errJson = contentType.includes('application/json')
+          ? await response.json().catch(() => ({}))
+          : {};
+        lastErr = new Error(errJson.error || errJson.message || `HTTP ${response.status}`);
+        continue;
+      }
+
+      return (await response.json()) as T;
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  throw lastErr;
+}
+
+export async function translateDirectOnlineClient(
+  text: string,
+  from: string,
+  to: string
+): Promise<TranslationResult> {
+  const sl = from === 'auto' ? 'auto' : from;
+  const tl = to;
+
+  // Primary direct online engine: Google Translate GTX HTTPS
+  try {
+    const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=bd&dt=rm&q=${encodeURIComponent(text)}`;
+    const res = await fetch(gtxUrl);
+    if (res.ok) {
+      const data = await res.json();
+      let translatedText = '';
+      if (Array.isArray(data?.[0])) {
+        translatedText = data[0].map((chunk: any) => chunk?.[0] || '').join('').trim();
+      }
+      if (translatedText) {
+        const detectedLanguage = (typeof data?.[2] === 'string' && data[2]) || (sl === 'auto' ? 'en' : sl);
+        const alternatives: string[] = [];
+        if (Array.isArray(data?.[1])) {
+          for (const group of data[1]) {
+            if (Array.isArray(group?.[1])) {
+              for (const item of group[1]) {
+                if (typeof item === 'string' && item !== translatedText && !alternatives.includes(item)) {
+                  alternatives.push(item);
+                  if (alternatives.length >= 4) break;
+                }
+              }
+            }
+          }
+        }
+        const enrichment = getLinguisticEnrichment(text, detectedLanguage, to);
+        return {
+          translatedText,
+          detectedLanguage,
+          sourceText: text,
+          sourceLang: detectedLanguage,
+          targetLang: to,
+          alternatives: alternatives.length > 0 ? alternatives : [translatedText],
+          pronunciation: '',
+          explanation: 'تمت الترجمة الفورية بنجاح عبر الإنترنت ⚡',
+          ...enrichment,
+        };
+      }
+    }
+  } catch {
+    // Fall through to secondary direct online API
+  }
+
+  // Secondary direct online engine: MyMemory public translation API
+  const resolvedSource = sl === 'auto' ? (/[\u0600-\u06FF]/.test(text) ? 'ar' : 'en') : sl;
+  const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(resolvedSource)}|${encodeURIComponent(tl)}`;
+  const mmRes = await fetch(mmUrl);
+  if (!mmRes.ok) {
+    throw new Error(`HTTP ${mmRes.status}`);
+  }
+  const mmData = await mmRes.json();
+  const translatedText = String(mmData?.responseData?.translatedText || '').trim();
+  if (!translatedText) {
+    throw new Error('Empty online translation response');
+  }
+
+  const enrichment = getLinguisticEnrichment(text, resolvedSource, to);
+  return {
+    translatedText,
+    detectedLanguage: resolvedSource,
+    sourceText: text,
+    sourceLang: resolvedSource,
+    targetLang: to,
+    alternatives: [translatedText],
+    pronunciation: '',
+    explanation: 'تمت الترجمة الفورية بنجاح عبر الإنترنت ⚡',
+    ...enrichment,
+  };
+}
+
 export async function executeTranslation(
   text: string,
   from: string,
@@ -80,40 +207,30 @@ export async function executeTranslation(
     return { result: offResult, usedOffline: true };
   }
 
-  // When in Online Mode with internet available: ALWAYS translate online with full AI capabilities
+  // 1. Try Server AI Translation (/api/translate or hosted cloud API)
   try {
-    const response = await fetch('/api/translate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, from, to, detailed }),
-    });
-
-    if (!response.ok) {
-      const errJson = await response.json().catch(() => ({}));
-      throw new Error(errJson.error || errJson.message || `HTTP ${response.status}`);
+    const data = await postJsonApi<TranslationResult>('/api/translate', { text, from, to, detailed });
+    if (data && data.translatedText) {
+      saveHistoryItem({ ...data, wasOffline: false });
+      return { result: data, usedOffline: false };
     }
+  } catch {
+    // Fall through to direct HTTPS online translation so Android APK & browser work seamlessly
+  }
 
-    const data: TranslationResult = await response.json();
-    saveHistoryItem({ ...data, wasOffline: false });
-    return { result: data, usedOffline: false };
+  // 2. Try Direct Client Online Translation (works directly in browser & Capacitor Android APK)
+  try {
+    const directData = await translateDirectOnlineClient(text, from, to);
+    saveHistoryItem({ ...directData, wasOffline: false });
+    return { result: directData, usedOffline: false };
   } catch (onlineError: any) {
-    // Detect both explicit navigator.onLine=false and fetch TypeError / network unreachable
-    const errMsg = onlineError?.message || '';
-    const isNetworkFailure =
-      (typeof navigator !== 'undefined' && !navigator.onLine) ||
-      onlineError instanceof TypeError ||
-      /failed to fetch|networkerror|network request failed|load failed|fetch/i.test(errMsg);
-
+    // 3. Only if all online services fail, fall back to offline pack if installed
     const eligibility = checkOfflineTranslationEligibility(from, to);
-    if (isNetworkFailure && eligibility.allowed) {
+    if (eligibility.allowed) {
       const offResult = translateOffline(text, from, to);
       offResult.explanation = `(${ui.common.offlineBadge}) ${offResult.explanation || ''}`;
       saveHistoryItem({ ...offResult, wasOffline: true });
       return { result: offResult, usedOffline: true };
-    }
-    if (isNetworkFailure && !eligibility.allowed) {
-      const missingName = getLocalizedLangName(eligibility.missingCode || to, uiLang, eligibility.missingNameAr);
-      throw new Error(`${missingName}: ${ui.common.missingPackTitle} ${ui.common.missingPackHint}`);
     }
     throw onlineError;
   }
@@ -162,20 +279,13 @@ export async function executeImageTranslation(
     return { result: offlineResult, usedOffline: true };
   }
 
-  // When internet IS available: translate online with resilient fallback on network loss
+  // When internet IS available: translate online with hosted fallback + offline pack fallback on network loss
   try {
-    const response = await fetch('/api/translate-image', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64, mimeType, from, to }),
-    });
-
-    if (!response.ok) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.error || errData.message || ui.cameraTab.cameraError);
-    }
-
-    const data: ImageTranslationResult = await response.json();
+    const data = await postJsonApi<ImageTranslationResult>(
+      '/api/translate-image',
+      { imageBase64, mimeType, from, to },
+      18000
+    );
     return { result: data, usedOffline: false };
   } catch (err: any) {
     const eligibility = checkOfflineTranslationEligibility(from, to);
